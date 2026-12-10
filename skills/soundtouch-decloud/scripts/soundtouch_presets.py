@@ -21,7 +21,6 @@ Every subcommand prints a JSON envelope: exit 0 yes, 1 no, 2 error.
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import json
 import pathlib
 import sys
@@ -125,6 +124,7 @@ class StreamCheck:
     content_type: str
     verdict: StreamKind
     resolved_to: str | None = None
+    resolved_verdict: StreamKind | None = None
 
     @property
     def playable(self) -> bool:
@@ -136,6 +136,11 @@ class StreamCheck:
                                   "verdict": self.verdict.value, "playable": self.playable}
         if self.resolved_to is not None:
             out["resolved_to"] = self.resolved_to
+        if self.resolved_verdict is not None:
+            out["resolved_verdict"] = self.resolved_verdict.value
+        if self.resolved_verdict == StreamKind.AUDIO:
+            out["next"] = (f"this is a playlist, which plays nothing as a preset; put the stream it "
+                           f"lists, {self.resolved_to}, into the template instead")
         return out
 
 
@@ -333,9 +338,12 @@ def _fetch_head(url: str, timeout: float = 8.0) -> tuple[int | None, str, str]:
 def stream_verdict(url: str, *, fetch: Fetch = _fetch_head, depth: int = 1) -> StreamCheck:
     """Whether a preset built on this URL will actually play, and if not, what came back instead.
 
-    A playlist is followed exactly ONE level, because a station's published "stream link" is very
-    often an .m3u or .pls listing the real endpoint. Following further would start walking the open
-    web on the owner's behalf.
+    A playlist is never playable: a preset built on the .m3u or .pls itself is accepted and plays
+    nothing, and restore writes the template's location exactly as it stands. Its first entry is
+    followed exactly ONE level and checked, because a station's published "stream link" is very
+    often a playlist listing the real endpoint, and that endpoint is what belongs in the template:
+    the row names it as `resolved_to` with its own verdict. Following further would start walking
+    the open web on the owner's behalf.
 
     A hole that `harvest` left is reported as `missing`, never as `dead`. They call for opposite
     actions - `dead` means this station moved or ended and needs a replacement stream, `missing`
@@ -349,7 +357,8 @@ def stream_verdict(url: str, *, fetch: Fetch = _fetch_head, depth: int = 1) -> S
         targets = playlist_targets(head)
         if targets:
             inner = stream_verdict(targets[0], fetch=fetch, depth=depth - 1)
-            return dataclasses.replace(inner, url=url, resolved_to=targets[0])
+            return StreamCheck(url=url, status=status, content_type=ctype, verdict=kind,
+                               resolved_to=targets[0], resolved_verdict=inner.verdict)
     return StreamCheck(url=url, status=status, content_type=ctype, verdict=kind)
 
 
@@ -414,7 +423,8 @@ def _validate(args: argparse.Namespace, emit: Emit) -> int:
         rows = load_partial_template(args.template)
     except (OSError, ValueError) as exc:
         return emit(False, {"error": str(exc)}, code=2)
-    checked = [ValidationResult(row, None if row.keep else stream_verdict(row.location))
+    checked = [ValidationResult(row, None if row.keep else stream_verdict(row.location,
+                                                                          fetch=_fetch_head))
                for row in rows]
     bad = [c for c in checked if not c.playable]
     return emit(not bad, {"checked": len(checked), "unplayable": len(bad),

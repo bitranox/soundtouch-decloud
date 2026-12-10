@@ -102,9 +102,12 @@ HLS (`.m3u8`, recognisable by `#EXT-X-` lines) is a segment list. Prefer a plain
 uv run scripts/soundtouch_presets.py validate --template <speaker>.json
 ```
 
-It fetches each `location`, follows a playlist exactly one level, and reports per button: `audio`
-(playable), `playlist`, `hls`, `not-audio`, `dead`, `missing` for a hole `harvest` left and
-nobody has researched yet, or `kept` for a non-radio preset it does not fetch. `missing` and `dead` are kept apart on purpose: `dead` means the station
+It fetches each `location` and reports per button: `audio` (playable), `playlist`, `hls`,
+`not-audio`, `dead`, `missing` for a hole `harvest` left and nobody has researched yet, or `kept`
+for a non-radio preset it does not fetch. A `playlist` is never playable, because a preset built on
+the `.m3u` or `.pls` itself plays nothing; its first entry is followed exactly one level and named
+as `resolved_to`, with its own verdict as `resolved_verdict`. When that reads `audio`, put the
+`resolved_to` URL into the template in place of the playlist and validate again. `missing` and `dead` are kept apart on purpose: `dead` means the station
 moved or ended and needs a replacement stream, `missing` means nobody has looked for one. Exit 0
 when every button is playable, 1 when any is not, 2 when the template cannot be read.
 

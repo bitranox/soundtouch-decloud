@@ -203,15 +203,37 @@ def test_a_dead_stream_is_reported_with_its_status() -> None:
     assert (verdict.playable, verdict.verdict, verdict.status) == (False, StreamKind.DEAD, 404)
 
 
-def test_a_playlist_is_followed_one_level_to_the_real_stream() -> None:
+def test_a_playlist_is_unplayable_and_names_the_stream_it_lists() -> None:
+    """A preset built on the .m3u itself is accepted and never plays, and restore writes the
+    template's location as it stands. So the row is a playlist, and the stream it lists - followed
+    one level and checked - is named as the URL to put into the template instead."""
     fetch = _canned({
         "http://a.example/list.m3u": (200, "audio/x-mpegurl", "#EXTM3U\nhttp://a.example/s"),
         "http://a.example/s": (200, "audio/mpeg", "ID3"),
     })
     verdict = P.stream_verdict("http://a.example/list.m3u", fetch=fetch)
-    assert verdict.playable is True
+    assert (verdict.playable, verdict.verdict) == (False, StreamKind.PLAYLIST)
     assert verdict.url == "http://a.example/list.m3u"
     assert verdict.resolved_to == "http://a.example/s"
+    assert verdict.resolved_verdict == StreamKind.AUDIO
+    assert "http://a.example/s" in str(verdict.to_json()["next"])
+
+
+def test_validate_fails_a_template_whose_location_is_a_playlist(
+        tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(P, "_fetch_head", _canned({
+        "http://a.example/list.m3u": (200, "audio/x-mpegurl", "#EXTM3U\nhttp://a.example/s"),
+        "http://a.example/s": (200, "audio/mpeg", "ID3")}))
+    template = tmp_path / "t.json"
+    template.write_text(json.dumps({"presets": [{"buttonNumber": 1, "name": "A",
+                                                 "location": "http://a.example/list.m3u"}]}),
+                        encoding="utf-8")
+    rc = P.main(["validate", "--template", str(template)])
+    row = json.loads(capsys.readouterr().out)["data"]["results"][0]
+    assert rc == 1
+    assert (row["verdict"], row["playable"], row["resolved_to"]) == (
+        "playlist", False, "http://a.example/s")
 
 
 def test_a_playlist_of_playlists_is_not_followed_forever() -> None:

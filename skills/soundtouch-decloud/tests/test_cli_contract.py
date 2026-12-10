@@ -13,9 +13,11 @@ import shlex
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
+import soundtouch_core as C
 import soundtouch_dhcp as D
 import soundtouch_find as F
 import soundtouch_onboard as O
@@ -464,3 +466,43 @@ def test_every_script_declares_python_3_11_and_no_dependencies(path: Path) -> No
     meta = _script_metadata(path)
     assert meta.get("requires-python") == ">=3.11"
     assert meta.get("dependencies") == []
+
+
+# --- --ip is an IPv4 address, checked where it enters (R1-9) ----------------------------------
+
+BAD_IPS = ["192.0.2.31:8090/presets?x=", "192.0.2.31/x", "speaker.example", "192.0.2.031",
+           "2001:db8::31", "192.0.2.31\r\nsys reboot", ""]
+
+
+def _refuse_every_link_call(*_args: object, **_kwargs: object) -> NoReturn:
+    raise AssertionError("nothing may reach a speaker for a refused --ip")
+
+
+def _no_calls() -> C.SpeakerLink:
+    return C.SpeakerLink(get=_refuse_every_link_call, get_any_status=_refuse_every_link_call,
+                         post=_refuse_every_link_call, telnet=_refuse_every_link_call,
+                         port_open=_refuse_every_link_call, date_header=_refuse_every_link_call)
+
+
+def _find_ip(ip: str) -> int:
+    return F.run(["--ip", ip], link=_no_calls())
+
+
+def _onboard_ip(ip: str) -> int:
+    return O.run(["--ip", ip, "state"], link=_no_calls())
+
+
+def _presets_ip(ip: str) -> int:
+    return P.run(["backup", "--ip", ip, "--outdir", "/opt/soundtouch/not-written"],
+                 link=_no_calls())
+
+
+@pytest.mark.parametrize("ip", BAD_IPS)
+@pytest.mark.parametrize("run", [_find_ip, _onboard_ip, _presets_ip],
+                         ids=["find", "onboard", "presets"])
+def test_an_ip_that_is_not_an_ipv4_address_is_refused_with_an_envelope(
+        capsys: pytest.CaptureFixture[str], ip: str, run: Callable[[str], int]) -> None:
+    """--ip goes into URL authorities, telnet hosts and a backup's file name."""
+    rc = run(ip)
+    body = _envelope(capsys)
+    assert rc == 2 and body["ok"] is False and "--ip" in str(_data(body)["error"])

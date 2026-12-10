@@ -152,7 +152,8 @@ __all__ = [
     "ServiceUrls", "MigrationVerdict", "RadioSources", "TelnetReply", "RegistryCheck", "ClockState", "PresetItem",
     "Presets", "PresetEntry", "RelativizeStep",
     "URL_FIELDS", "RADIO_SOURCES",
-    "parse_urls", "parse_sources", "service_urls", "parse_service", "canonical_host",
+    "parse_urls", "parse_sources", "service_urls", "parse_service", "parse_speaker_ip",
+    "canonical_host",
     "speakers_cannot_reach", "LOOPBACK_HINT",
     "build_url_commands", "build_enable_ssh_commands", "SSH_INJECT", "orion_location", "ORION_PATH",
     "ORION_BASE_PATH", "ORION_STATION_PATH", "relative_orion_location", "relativize_plan",
@@ -480,6 +481,21 @@ def speakers_cannot_reach(host: str) -> str | None:
     if addr.is_unspecified or addr.is_multicast:
         return f"'{host}' is not a usable host address"
     return None
+
+
+def parse_speaker_ip(text: str) -> str:
+    """A speaker's --ip as given on a command line: an IPv4 address, or ValueError naming it.
+
+    The value goes into URL authorities (http://<ip>:8090/...), telnet and socket hosts and a
+    backup's file name, so it is checked where it enters rather than trusted: a port, a path, a
+    host name or a line break in it would change which URL is fetched or which file is written.
+    SoundTouch speakers have IPv4 addresses only, and the URLs built from it have no brackets.
+    """
+    try:
+        return str(ipaddress.IPv4Address(text))
+    except ValueError:
+        raise ValueError(f"--ip {text!r} must be the speaker's IPv4 address, such as 192.0.2.31, "
+                         f"with no port, path or name") from None
 
 
 def parse_service(text: str, *, written_to_speakers: bool = False) -> str:

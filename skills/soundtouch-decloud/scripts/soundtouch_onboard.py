@@ -30,7 +30,7 @@ try:
                                  SpeakerLink, build_enable_ssh_commands, build_url_commands,
                                  emit_envelope,
                                  http_date_header, http_get, http_get_any_status, parse_presets,
-                                 parse_service, parse_sources, parse_urls, port_open,
+                                 parse_service, parse_speaker_ip, parse_sources, parse_urls, port_open,
                                  service_urls, speaker_post, telnet_run)
 except ModuleNotFoundError:  # pragma: no cover - direct execution from another directory
     sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
@@ -39,7 +39,7 @@ except ModuleNotFoundError:  # pragma: no cover - direct execution from another 
                                  SpeakerLink, build_enable_ssh_commands, build_url_commands,
                                  emit_envelope,
                                  http_date_header, http_get, http_get_any_status, parse_presets,
-                                 parse_service, parse_sources, parse_urls, port_open,
+                                 parse_service, parse_speaker_ip, parse_sources, parse_urls, port_open,
                                  service_urls, speaker_post, telnet_run)
 
 __all__ = ["Command", "MigrationVerdict", "NowPlaying", "build_parser", "migration_verdict",
@@ -298,7 +298,8 @@ def build_parser() -> argparse.ArgumentParser:
     """The CLI surface, separate from main so the documented usage lines can be parsed in a test."""
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--ip", required=True, help="the speaker's IP address")
+    parser.add_argument("--ip", required=True,
+                        help="the speaker's IPv4 address (else exit 2)")
     parser.add_argument("--service", help="AfterTouch base URL, http(s)://host[:port] and nothing "
                         "else (needed for migrate and enable-ssh; with state, the URLs are "
                         "judged against it). migrate and enable-ssh write it into the speaker, "
@@ -609,6 +610,10 @@ def run(argv: list[str] | None = None, *, link: SpeakerLink | None = None) -> in
     """main with every call to the speaker behind one SpeakerLink."""
     opts = Options.from_namespace(build_parser().parse_args(argv),
                                   _link() if link is None else link)
+    try:
+        opts = replace(opts, ip=parse_speaker_ip(opts.ip))
+    except ValueError as exc:
+        return _emit(opts.command, False, {"error": str(exc)}, code=2)
     if opts.service is not None:
         try:
             # migrate and enable-ssh write the address into the speaker; the rest only read.

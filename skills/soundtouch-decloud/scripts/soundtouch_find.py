@@ -30,7 +30,7 @@ try:
                                  MigrationVerdict, RadioSource, RadioSources, RegistryCheck,
                                  RegistryVerdict, ServiceUrls, SpeakerLink, emit_envelope,
                                  SpeakerError, UrlField, clock_state, http_date_header, http_get,
-                                 parse_presets, parse_service, parse_sources, parse_urls,
+                                 parse_presets, parse_service, parse_speaker_ip, parse_sources, parse_urls,
                                  port_open, json_list, json_object, registry_verdict,
                                  service_urls, telnet_run)
 except ModuleNotFoundError:  # pragma: no cover - direct execution from another directory
@@ -39,7 +39,7 @@ except ModuleNotFoundError:  # pragma: no cover - direct execution from another 
                                  MigrationVerdict, RadioSource, RadioSources, RegistryCheck,
                                  RegistryVerdict, ServiceUrls, SpeakerLink, emit_envelope,
                                  SpeakerError, UrlField, clock_state, http_date_header, http_get,
-                                 parse_presets, parse_service, parse_sources, parse_urls,
+                                 parse_presets, parse_service, parse_speaker_ip, parse_sources, parse_urls,
                                  port_open, json_list, json_object, registry_verdict,
                                  service_urls, telnet_run)
 
@@ -474,8 +474,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "else (else exit 2): its device list names the speakers to check, and "
                         "each speaker's URLs are judged against it")
     parser.add_argument("--ip", action="append", default=[],
-                        help="check this speaker directly (repeatable); without --service its "
-                             "URLs are compared with no service")
+                        help="check the speaker at this IPv4 address directly (repeatable; "
+                             "anything else exits 2); without --service its URLs are compared "
+                             "with no service")
     return parser
 
 
@@ -492,7 +493,10 @@ def run(argv: list[str] | None = None, *, link: SpeakerLink | None = None) -> in
         parser.error("give --service to discover, or --ip to check one speaker")
 
     data: dict[str, object] = {}
-    targets = list(args.ip)
+    try:
+        targets = [parse_speaker_ip(ip) for ip in args.ip]
+    except ValueError as exc:
+        return emit_envelope("find", False, {"error": str(exc)}, code=2)
     service: str | None = None
     if args.service:
         try:

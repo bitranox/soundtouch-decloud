@@ -47,7 +47,7 @@ try:
                                  orion_location, parse_presets, port_open, speaker_post,
                                  telnet_run,
                                  parse_sources, playlist_targets, relative_orion_location,
-                                 json_list, json_object, parse_service, relativize_plan,
+                                 json_list, json_object, parse_service, parse_speaker_ip, relativize_plan,
                                  RelativizeStep, slots_to_write, stream_url_from_location)
 except ModuleNotFoundError:  # pragma: no cover - direct execution from another directory
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -58,7 +58,7 @@ except ModuleNotFoundError:  # pragma: no cover - direct execution from another 
                                  orion_location, parse_presets, port_open, speaker_post,
                                  telnet_run,
                                  parse_sources, playlist_targets, relative_orion_location,
-                                 json_list, json_object, parse_service, relativize_plan,
+                                 json_list, json_object, parse_service, parse_speaker_ip, relativize_plan,
                                  RelativizeStep, slots_to_write, stream_url_from_location)
 
 REQUIRED_FIELDS = ("buttonNumber", "name", "location")
@@ -471,7 +471,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="cmd", required=True)
     for name in (Command.BACKUP, Command.CHECK, Command.RESTORE, Command.RELATIVIZE):
         p = sub.add_parser(name, help=_SPEAKER_HELP[name])
-        p.add_argument("--ip", required=True, help="the speaker's IP address")
+        p.add_argument("--ip", required=True, help="the speaker's IPv4 address (else exit 2)")
         if name in (Command.BACKUP, Command.RELATIVIZE, Command.RESTORE):
             p.add_argument("--outdir", default=".", help="where the backup is saved"
                            if name == Command.BACKUP else "where the backup taken before the "
@@ -624,6 +624,10 @@ def run(argv: list[str] | None = None, *, link: SpeakerLink | None = None) -> in
         return _harvest(args, emit)
     if cmd == Command.VALIDATE:
         return _validate(args, emit)
+    try:
+        args.ip = parse_speaker_ip(args.ip)
+    except ValueError as exc:
+        return emit(False, {"error": str(exc)}, code=2)
     if cmd == Command.BACKUP:
         saved = _backup(args.ip, args.outdir, link)
         if not saved.presets_path:

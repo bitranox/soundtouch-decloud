@@ -7,6 +7,13 @@ This repo is the skill's only home, so this file is the only version history it 
 
 ## [Unreleased]
 
+## [1.13.1] 2026-12-11
+
+### Internal
+
+- Two `health` tests bound their time in refused connects instead of fixed seconds, so they
+  also pass on Windows, which reports a refused connect only after about 2 s.
+
 ## [1.13.0] 2026-12-11
 
 ### Changed

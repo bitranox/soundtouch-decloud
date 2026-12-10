@@ -290,6 +290,19 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def _one_refusal_s(port: int) -> float:
+    """How long one refused connect to this port takes here.
+
+    Linux and macOS refuse a closed loopback port at once; Windows retries the SYN and reports
+    the refusal only after about 2 s. A bound on how long `health` takes has to be counted in
+    refusals, or it measures the platform instead of how often `health` asked.
+    """
+    started = time.monotonic()
+    with socket.socket() as sock, pytest.raises(OSError):
+        sock.connect(("127.0.0.1", port))
+    return time.monotonic() - started
+
+
 class _Service(BaseHTTPRequestHandler):
     status = 200
     requests: list[str] = []
@@ -345,19 +358,21 @@ def test_health_waits_while_a_starting_service_refuses_the_connection(
 def test_health_gives_up_on_a_refused_connection_after_its_wait(
         capsys: pytest.CaptureFixture[str]) -> None:
     port = _free_port()
+    refusal = _one_refusal_s(port)
     started = time.monotonic()
     rc = S.main(["health", "--service", f"http://127.0.0.1:{port}", "--wait", "1"])
     elapsed = time.monotonic() - started
     out = json.loads(capsys.readouterr().out)
     assert rc == 2 and "refused" in out["data"]["error"] and "1 s" in out["data"]["error"]
-    assert 1.0 <= elapsed < 4.0
+    assert 1.0 <= elapsed < 3.0 + 2 * refusal
 
 
 def test_health_asks_once_with_no_wait(capsys: pytest.CaptureFixture[str]) -> None:
     port = _free_port()
+    refusal = _one_refusal_s(port)
     started = time.monotonic()
     rc = S.main(["health", "--service", f"http://127.0.0.1:{port}", "--wait", "0"])
-    assert rc == 2 and time.monotonic() - started < 1.0
+    assert rc == 2 and time.monotonic() - started < 1.0 + 1.5 * refusal
     assert "refused" in json.loads(capsys.readouterr().out)["data"]["error"]
 
 

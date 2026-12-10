@@ -395,3 +395,43 @@ def test_the_service_given_to_find_reaches_every_speaker(
     F.main(["--service", "http://192.0.2.20:8000", "--ip", "192.0.2.31"])
     speaker = json.loads(capsys.readouterr().out)["data"]["speakers"][0]
     assert speaker["verdict"] == "other-service"
+
+
+# --- main: a silent speaker, dedupe, and probing what discovery found (R5-5) -----------------
+
+
+def _silent_ports(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every port closed, so no speaker is contacted; returns the addresses that were probed."""
+    probed: list[str] = []
+
+    def port_open(ip: str, _port: int, timeout: float = 3.0) -> bool:
+        probed.append(ip)
+        return False
+    monkeypatch.setattr(F, "port_open", port_open)
+    return probed
+
+
+def test_a_speaker_that_does_not_answer_makes_find_a_no(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    _silent_ports(monkeypatch)
+    rc = F.main(["--ip", "192.0.2.31"])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 1 and out["ok"] is False
+    assert out["data"]["speakers"][0]["verdict"] == "not-answering"
+    assert "press a button" in out["data"]["next"]
+
+
+def test_discovered_speakers_are_probed_once_each(
+        service: type[_DeviceList], monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    """Listed twice by the service and given again with --ip: one speaker, one probe round."""
+    service.body = json.dumps([
+        {"name": "Kitchen", "device_id": "A1", "ip_address": "192.0.2.31"},
+        {"name": "Kitchen", "device_id": "A1", "ip_address": "192.0.2.31"},
+        {"name": "Office", "device_id": "B2", "ip_address": "192.0.2.32"}]).encode()
+    probed = _silent_ports(monkeypatch)
+    F.main(["--service", service.url, "--ip", "192.0.2.31"])
+    out = json.loads(capsys.readouterr().out)
+    assert [s["ip"] for s in out["data"]["speakers"]] == ["192.0.2.31", "192.0.2.32"]
+    assert sorted(set(probed)) == ["192.0.2.31", "192.0.2.32"]
+    assert len(probed) == 2 * len(F.PROBED_PORTS)

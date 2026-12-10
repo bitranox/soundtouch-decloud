@@ -116,9 +116,33 @@ def check_manifests(root: pathlib.Path) -> list[str]:
     listed = list(market.plugin_names)
     if listed != [plugin.name]:
         fails.append(f"marketplace.json lists {listed}, plugin.json is {plugin.name!r}")
-    if plugin.name != root.name:
+    if plugin.name not in (root.name, _origin_repo_name(root)):
         fails.append(f"plugin.json name {plugin.name!r} is not the repo dir {root.name!r}")
     return fails
+
+
+def _git_env() -> dict[str, str]:
+    """The environment for a git call that must answer about `root`: no GIT_* variable, since a
+    hook or a linked worktree exports GIT_DIR and the like, which would point git elsewhere."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env["LC_ALL"] = "C"
+    return env
+
+
+def _origin_repo_name(root: pathlib.Path) -> str | None:
+    """The repository name origin's URL ends in, or None without git or an origin.
+
+    A clone in a folder of another name, or a worktree under .claude/worktrees/<name>, is still
+    the repository its origin names; the folder alone would call it a mismatch. A checkout whose
+    folder IS the repo name never needs this, so the check stays as strict there.
+    """
+    try:
+        url = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"],
+                             capture_output=True, check=True, env=_git_env()).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    tail = url.decode("utf-8", "replace").strip().rstrip("/").replace(":", "/").rsplit("/", 1)[-1]
+    return tail.removesuffix(".git") or None
 
 
 def _frontmatter(text: str) -> Frontmatter:
@@ -173,7 +197,7 @@ def _repo_files(root: pathlib.Path) -> list[pathlib.Path] | None:
     try:
         out = subprocess.run(
             ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-            capture_output=True, check=True, env={**os.environ, "LC_ALL": "C"}).stdout
+            capture_output=True, check=True, env=_git_env()).stdout
     except (OSError, subprocess.CalledProcessError):
         return None
     return [root / name for name in out.decode("utf-8").split("\0") if name]

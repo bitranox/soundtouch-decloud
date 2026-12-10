@@ -176,3 +176,35 @@ def test_main_returns_one_and_prints_each_problem(repo: pathlib.Path, capsys: py
     (repo / ".claude-plugin" / "plugin.json").write_text("{not json", encoding="utf-8", newline="\n")
     assert G.main([str(repo)]) == 1
     assert "FAIL" in capsys.readouterr().out
+
+
+# --- a clone or worktree under another folder name (R5-10) ---------------------------------------
+
+def _name_plugin(repo: pathlib.Path, name: str) -> None:
+    (repo / ".claude-plugin" / "plugin.json").write_text(json.dumps(
+        {"name": name, "version": "1.0.0"}), encoding="utf-8", newline="\n")
+    (repo / ".claude-plugin" / "marketplace.json").write_text(json.dumps(
+        {"plugins": [{"name": name}]}), encoding="utf-8", newline="\n")
+
+
+@pytest.mark.parametrize("url", ["https://github.com/example/demo-plugin.git",
+                                 "git@github.com:example/demo-plugin.git",
+                                 "/opt/clones/demo-plugin/"])
+def test_a_clone_in_another_folder_passes_when_its_origin_names_the_plugin(
+        git_repo: pathlib.Path, url: str) -> None:
+    """A clone named `repo` or a worktree under .claude/worktrees/<name> is the same repository;
+    its origin still names it."""
+    _name_plugin(git_repo, "demo-plugin")
+    _git(git_repo, "remote", "add", "origin", url)
+    assert not any("is not the repo dir" in f for f in G.check_manifests(git_repo))
+
+
+def test_a_clone_whose_origin_names_another_repo_is_still_caught(git_repo: pathlib.Path) -> None:
+    _name_plugin(git_repo, "demo-plugin")
+    _git(git_repo, "remote", "add", "origin", "https://github.com/example/other-plugin.git")
+    assert any("is not the repo dir" in f for f in G.check_manifests(git_repo))
+
+
+def test_a_clone_with_no_origin_is_judged_by_its_folder(git_repo: pathlib.Path) -> None:
+    _name_plugin(git_repo, "demo-plugin")
+    assert any("is not the repo dir" in f for f in G.check_manifests(git_repo))

@@ -141,8 +141,13 @@ right but stays silent usually comes from. The skill does it in four steps:
    ```
 
    It reports per button: `audio` (playable), `playlist`, `hls`, `not-audio`, `dead`, `missing`
-   for a hole nobody has researched yet, or `kept` for a non-radio preset it does not fetch. Stations move and die: of six presets recovered from one
-   household's pre-shutdown backup, one had already gone dead. An `.m3u` playlist is the other
+   for a hole nobody has researched yet, or `kept` for a non-radio preset it does not fetch, plus
+   two for a server that answers but not in HTTP: `icy` (a SHOUTcast v1 `ICY 200 OK`, which this
+   check cannot read, so play it on one speaker before relying on it) and `unreadable` (anything
+   else). A `playlist` is never playable; its first entry is named as `resolved_to` with its own
+   `resolved_verdict`, and when that reads `audio`, that URL goes into the template in place of
+   the playlist. Stations move and die: of six presets recovered from one household's
+   pre-shutdown backup, one had already gone dead. An `.m3u` playlist is the other
    trap, because it is served as `audio/x-mpegurl` and passes a naive check for `audio/` while
    containing no audio at all.
 

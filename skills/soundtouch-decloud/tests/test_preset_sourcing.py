@@ -5,10 +5,13 @@ The XML fixtures keep the exact shape a speaker and the service really produce, 
 those bytes rather than a tidied version of them.
 """
 import base64
+import contextlib
 import json
 import pathlib
+import socket
+import threading
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 
 import pytest
 import soundtouch_core as C
@@ -372,3 +375,58 @@ def test_harvest_without_out_prints_one_json_document(tmp_path: pathlib.Path, ca
     out = json.loads(capsys.readouterr().out)
     assert out["command"] == "harvest"
     assert [p["buttonNumber"] for p in out["data"]["template"]["presets"]] == [1, 2, 3, 4]
+
+
+# --- a stream that does not answer in HTTP ------------------------------------------------------
+
+
+@contextlib.contextmanager
+def _raw_stream(reply: bytes) -> Generator[str, None, None]:
+    """A raw TCP server on a free loopback port answering `reply` to every connection."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+
+    def serve() -> None:
+        with contextlib.suppress(OSError):
+            while True:
+                conn, _ = listener.accept()
+                with conn:
+                    conn.recv(4096)
+                    conn.sendall(reply)
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{listener.getsockname()[1]}/stream"
+    finally:
+        with contextlib.suppress(OSError):
+            listener.shutdown(socket.SHUT_RDWR)
+        listener.close()
+        thread.join(timeout=3.0)
+
+
+def test_a_shoutcast_v1_answer_is_its_own_verdict_not_dead() -> None:
+    """SHOUTcast v1 answers `ICY 200 OK`, which http.client refuses as a bad status line: the
+    station is there, the check just cannot read it as HTTP."""
+    with _raw_stream(b"ICY 200 OK\r\nicy-name: Example\r\ncontent-type: audio/mpeg\r\n\r\nID3") as url:
+        verdict = P.stream_verdict(url)
+    assert (verdict.verdict, verdict.playable) == (StreamKind.ICY, False)
+    assert "ICY" in str(verdict.to_json()["next"])
+
+
+def test_an_answer_that_is_not_http_is_unreadable_not_a_traceback() -> None:
+    with _raw_stream(b"XYZZY not a status line\r\n\r\n") as url:
+        verdict = P.stream_verdict(url)
+    assert verdict.verdict == StreamKind.UNREADABLE
+
+
+def test_validate_reports_a_shoutcast_v1_stream_with_an_envelope(
+        tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    template = tmp_path / "t.json"
+    with _raw_stream(b"ICY 200 OK\r\nicy-name: Example\r\n\r\nID3") as url:
+        template.write_text(json.dumps({"presets": [{"buttonNumber": 1, "name": "A",
+                                                     "location": url}]}), encoding="utf-8")
+        rc = P.main(["validate", "--template", str(template)])
+    row = json.loads(capsys.readouterr().out)["data"]["results"][0]
+    assert rc == 1 and row["verdict"] == "icy"

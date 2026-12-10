@@ -101,7 +101,9 @@ class StreamKind(StrEnum):
     """What a candidate stream URL turned out to be.
 
     `classify_stream` answers the first five from a fetch. MISSING and KEPT are given without one:
-    a template hole nobody has filled yet, and an entry that is not radio at all.
+    a template hole nobody has filled yet, and an entry that is not radio at all. ICY and
+    UNREADABLE are a server that answered, but not in HTTP: a SHOUTcast v1 `ICY 200 OK`, and
+    anything else no HTTP client can read.
     """
 
     AUDIO = "audio"
@@ -111,6 +113,8 @@ class StreamKind(StrEnum):
     NOT_AUDIO = "not-audio"
     MISSING = "missing"
     KEPT = "kept"
+    ICY = "icy"
+    UNREADABLE = "unreadable"
 
 
 URL_FIELDS = tuple(UrlField)

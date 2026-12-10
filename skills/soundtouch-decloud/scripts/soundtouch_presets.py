@@ -130,6 +130,7 @@ class StreamCheck:
     verdict: StreamKind
     resolved_to: str | None = None
     resolved_verdict: StreamKind | None = None
+    answer: str | None = None  # the first line of an answer that was not HTTP
 
     @property
     def playable(self) -> bool:
@@ -143,9 +144,17 @@ class StreamCheck:
             out["resolved_to"] = self.resolved_to
         if self.resolved_verdict is not None:
             out["resolved_verdict"] = self.resolved_verdict.value
+        if self.answer is not None:
+            out["answer"] = self.answer
         if self.resolved_verdict == StreamKind.AUDIO:
             out["next"] = (f"this is a playlist, which plays nothing as a preset; put the stream it "
                            f"lists, {self.resolved_to}, into the template instead")
+        if self.verdict == StreamKind.ICY:
+            out["next"] = ("the server answers in SHOUTcast v1 (an ICY status line), not HTTP, so "
+                           "this check cannot read what it sends; play it on one speaker before "
+                           "relying on it, or look for the station's HTTP stream")
+        if self.verdict == StreamKind.UNREADABLE:
+            out["next"] = "the server answered, but not in HTTP; look for another stream URL"
         return out
 
 
@@ -336,11 +345,22 @@ NO_PRESETS_NEXT = ("the speaker returned no presets: it may still be starting, o
 Fetch = Callable[[str], tuple[int | None, str, str]]
 
 
+class NotHttpAnswer(Exception):
+    """The stream answered, but not in HTTP; `icy` when it is a SHOUTcast v1 `ICY` status line."""
+
+    def __init__(self, line: str) -> None:
+        super().__init__(line)
+        self.line = line.strip()
+        self.icy = self.line.upper().startswith("ICY ")
+
+
 def _fetch_head(url: str, timeout: float = 8.0) -> tuple[int | None, str, str]:
     """Ask a candidate stream URL what it is, reading only the first couple of kilobytes.
 
     Every failure is a return value rather than an exception: this runs over a list of URLs and one
-    dead station must not stop the rest being reported.
+    dead station must not stop the rest being reported. The one exception is NotHttpAnswer, a
+    server that answered in something other than HTTP, which stream_verdict turns into its own
+    verdict rather than calling a station that is there "dead".
     """
     if not url.startswith(("http://", "https://")):
         return None, "", ""
@@ -351,6 +371,10 @@ def _fetch_head(url: str, timeout: float = 8.0) -> tuple[int | None, str, str]:
             return resp.status, resp.headers.get("Content-Type", ""), head
     except urllib.error.HTTPError as exc:
         return exc.code, "", ""
+    except http.client.BadStatusLine as exc:
+        raise NotHttpAnswer(str(exc)) from exc  # BadStatusLine carries the line as its message
+    except http.client.HTTPException as exc:
+        raise NotHttpAnswer(repr(exc)) from exc
     except (OSError, ValueError):
         return None, "", ""
 
@@ -371,7 +395,12 @@ def stream_verdict(url: str, *, fetch: Fetch = _fetch_head, depth: int = 1) -> S
     """
     if not url.strip():
         return StreamCheck(url=url, status=None, content_type="", verdict=StreamKind.MISSING)
-    status, ctype, head = fetch(url)
+    try:
+        status, ctype, head = fetch(url)
+    except NotHttpAnswer as exc:
+        return StreamCheck(url=url, status=None, content_type="",
+                           verdict=StreamKind.ICY if exc.icy else StreamKind.UNREADABLE,
+                           answer=exc.line[:200])
     kind = classify_stream(status, ctype, head)
     if kind == StreamKind.PLAYLIST and depth > 0:
         targets = playlist_targets(head)

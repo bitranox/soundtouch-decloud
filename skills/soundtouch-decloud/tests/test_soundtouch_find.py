@@ -453,7 +453,34 @@ def test_discovered_speakers_are_probed_once_each(
     out = json.loads(capsys.readouterr().out)
     assert [s["ip"] for s in out["data"]["speakers"]] == ["192.0.2.31", "192.0.2.32"]
     assert sorted(set(probed)) == ["192.0.2.31", "192.0.2.32"]
-    assert len(probed) == 2 * len(F.PROBED_PORTS)
+    assert len(probed) == 2  # the API port only: a speaker it refuses is not probed further
+
+
+# --- a speaker whose API port is closed costs one probe, not three (R7-2) -----------------------
+
+
+def test_a_dead_speaker_is_probed_on_its_api_port_only(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Each probe of a dead LAN host waits out its timeout; 22 and 17000 decide nothing once 8090
+    is closed, so they are not asked, and `ports` says so with null rather than a false nobody
+    measured."""
+    asked: list[int] = []
+
+    def port_open(_ip: str, port: int, timeout: float = 3.0) -> bool:
+        asked.append(port)
+        return False
+    monkeypatch.setattr(F, "port_open", port_open)
+    F.main(["--ip", "192.0.2.31"])
+    speaker = json.loads(capsys.readouterr().out)["data"]["speakers"][0]
+    assert asked == [API_PORT]
+    assert speaker["ports"] == {"22": None, "17000": None, "8090": False}
+    assert speaker["verdict"] == "not-answering"
+
+
+def test_a_live_speaker_still_reports_all_three_ports(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_speaker(monkeypatch, "http://192.0.2.10:8000")
+    out = F.speaker_state("192.0.2.31").to_json()
+    assert out["ports"] == {"22": True, "17000": True, "8090": True}
 
 
 # --- one rule for "the URLs are done", shared with onboard (R8-3) ------------------------------

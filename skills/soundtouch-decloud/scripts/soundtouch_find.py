@@ -11,8 +11,10 @@
 Prints a JSON envelope with one verdict per speaker, the first that applies of: not-answering,
 needs-migration, other-service (only with --service), registry-foreign, unreadable, needs-account,
 sources-not-ready, needs-presets, clock-wrong, ready. A speaker is never ready on a read that did
-not happen: `not_read` names each part that could not be read. Exit 0 when every speaker answered, whatever its verdict; 1 when one did not
-or none was found; 2 when the service could not be read.
+not happen: `not_read` names each part that could not be read. `ports` says, per port (22,
+17000, 8090), whether it accepted a connection; 8090 is probed first, and for a speaker that
+refuses it the other two are null (not probed). Exit 0 when every speaker answered, whatever its
+verdict; 1 when one did not or none was found; 2 when the service could not be read.
 """
 
 from __future__ import annotations
@@ -58,7 +60,9 @@ NOTHING_FOUND_NEXT = (
     "(references/service-setup.md). A speaker whose address is known can be checked directly "
     "with --ip <its address>.")
 
-# Probed in this order; the order is also the key order of the printed "ports" object.
+# The key order of the printed "ports" object. The API port is probed first: when it is closed
+# the other two decide nothing and are not probed (null in "ports"), since every probe of a dead
+# LAN host waits out its timeout.
 PROBED_PORTS = (SSH_PORT, TELNET_PORT, API_PORT)
 
 
@@ -105,7 +109,7 @@ class SpeakerState:
     matching *_error says why when it failed; the verdict and advice are derived, never stored."""
 
     ip: str
-    ports: Mapping[int, bool]
+    ports: Mapping[int, bool | None]  # None: not probed, because the API port was closed
     info: DeviceInfo | None = None
     info_error: str | None = None
     urls: ServiceUrls | None = None
@@ -425,9 +429,11 @@ def speaker_state(ip: str, service: str | None = None,
     Given the service address, the speaker's URLs are also judged against the ones it asks for.
     """
     link = _link() if link is None else link
-    ports = {port: link.port_open(ip, port) for port in PROBED_PORTS}
-    if not ports[API_PORT]:
-        return SpeakerState(ip=ip, ports=ports)
+    if not link.port_open(ip, API_PORT):
+        return SpeakerState(ip=ip, ports={port: (False if port == API_PORT else None)
+                                          for port in PROBED_PORTS})
+    ports: dict[int, bool | None] = {port: (True if port == API_PORT else link.port_open(ip, port))
+                                     for port in PROBED_PORTS}
     info, info_error = _read_info(ip, link)
     urls, telnet_error = (_read_urls(ip, link) if ports[TELNET_PORT] else
                           (None, f"diagnostic port {TELNET_PORT} closed, so the service URLs "

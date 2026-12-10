@@ -71,7 +71,7 @@ the next reboot.
 
 ## What it can do
 
-The skill carries five reference files and five scripts. Every script prints a JSON envelope and
+The skill carries five reference files and six scripts. Every script prints a JSON envelope and
 uses the same exit codes: 0 yes, 1 no, 2 could not tell. Anything that CHANGES a speaker needs an
 explicit `--confirm`, so the read half is always safe to run.
 

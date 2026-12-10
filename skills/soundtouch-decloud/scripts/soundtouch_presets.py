@@ -26,6 +26,7 @@ Every subcommand prints a JSON envelope: exit 0 yes, 1 no, 2 error.
 from __future__ import annotations
 
 import argparse
+import html
 import http.client
 import json
 import pathlib
@@ -229,8 +230,9 @@ def _entry(raw: object, seen: set[int]) -> PresetEntry:
             raise ValueError(f"preset is missing '{field}': {raw}")
     assert row is not None  # narrowed by the loop above, which raised for anything else
     button = row["buttonNumber"]
-    if not isinstance(button, int) or not 1 <= button <= 6:
-        raise ValueError(f"buttonNumber must be 1..6, got {button!r}")
+    # type() rather than isinstance: JSON true is a bool, and bool is an int that is 1.
+    if type(button) is not int or not 1 <= button <= 6:
+        raise ValueError(f"buttonNumber must be a whole number 1..6, got {button!r}")
     if button in seen:
         raise ValueError(f"buttonNumber {button} appears twice")
     seen.add(button)
@@ -240,6 +242,14 @@ def _entry(raw: object, seen: set[int]) -> PresetEntry:
                         keep=bool(row.get("keep")))
     if entry.keep:
         return entry  # not radio: carried as stored, never written, so there is no stream to demand
+    # A radio row is written into the speaker, so its source and type are values from their own
+    # sets, never text: anything else would be written into the preset body as it stands.
+    if entry.source not in RadioSource.__members__.values():
+        raise ValueError(f"button {button}: source must be one of "
+                         f"{', '.join(RadioSource)}, got {entry.source!r}")
+    if entry.content_item_type not in ContentItemType.__members__.values():
+        raise ValueError(f"button {button}: contentItemType must be one of "
+                         f"{', '.join(ContentItemType)}, got {entry.content_item_type!r}")
     if PLAYBACK_PATH in entry.location or relative_orion_location(entry.location):
         raise ValueError("location must be the PLAIN stream URL; the wrapping is added on write")
     if not entry.location.startswith(("http://", "https://")):
@@ -313,10 +323,11 @@ def preset_xml(entry: PresetEntry, *, service: str = "") -> str:
     Relative unless `service` is given; see orion_location for when the absolute form is wanted.
     """
     location = orion_location(entry.location, entry.name, service=service)
-    name = entry.name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    return (f'<ContentItem source="{entry.source}" type="{entry.content_item_type}" '
-            f'location="{location.replace("&", "&amp;")}" sourceAccount="" isPresetable="true">'
-            f"<itemName>{name}</itemName></ContentItem>")
+    # Attribute values with quote=True, so a quote cannot end the attribute; element text without.
+    return (f'<ContentItem source="{html.escape(entry.source)}" '
+            f'type="{html.escape(entry.content_item_type)}" '
+            f'location="{html.escape(location)}" sourceAccount="" isPresetable="true">'
+            f"<itemName>{html.escape(entry.name, quote=False)}</itemName></ContentItem>")
 
 
 def _post_preset(ip: str, body: str) -> None:

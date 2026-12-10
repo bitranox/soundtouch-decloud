@@ -259,7 +259,9 @@ and `--device-id` to `harvest` so the template records them:
 
 The `location` here is the PLAIN stream URL. The script builds the relative Orion wrapping when it
 writes, so neither these files nor the presets name the service's address (unless `restore
---absolute` is used). An entry with
+--absolute` is used). `buttonNumber` is a whole number 1 to 6; on a radio entry `source` is one of
+`LOCAL_INTERNET_RADIO`, `TUNEIN`, `RADIO_BROWSER` and `contentItemType` is `stationurl`, and
+`check` and `restore` refuse the template otherwise (exit 2). An entry with
 `"keep": true` is a non-radio preset `harvest` carried over; it is left alone.
 
 ```bash

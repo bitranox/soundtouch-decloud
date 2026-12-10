@@ -575,3 +575,36 @@ def test_restore_writes_nothing_when_the_backup_read_fails(
     out = json.loads(capsys.readouterr().out)
     assert rc == 2 and out["ok"] is False and speaker.stored == []
     assert "nothing was written" in out["data"]["error"]
+
+
+# --- a template row's source, type and button are values, not text to write (R1-4, R1-5) -------
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("source", 'LOCAL_INTERNET_RADIO" isPresetable="false'),  # a second attribute in the body
+    ("source", "SPOTIFY"),
+    ("contentItemType", "stationurl\" x=\"1"),
+    ("contentItemType", "tracklisturl"),
+    ("buttonNumber", True),
+    ("buttonNumber", 1.0),
+])
+def test_a_radio_row_takes_its_source_type_and_button_from_their_own_sets(
+        tmp_path: Path, field: str, value: object) -> None:
+    bad = json.loads(json.dumps(GOOD))
+    bad["presets"][0][field] = value
+    with pytest.raises(ValueError, match=field):
+        P.load_template(_write(tmp_path, bad))
+
+
+def test_a_kept_row_still_carries_any_source_as_stored(tmp_path: Path) -> None:
+    """Not radio, never written: its source is the owner's album or library, not ours to judge."""
+    kept = dict(GOOD_PRESET, source="SPOTIFY", contentItemType="tracklisturl", keep=True)
+    entry = P.load_template(_write(tmp_path, dict(GOOD, presets=[kept])))[0]
+    assert (entry.source, entry.content_item_type) == ("SPOTIFY", "tracklisturl")
+
+
+def test_preset_xml_quotes_every_attribute_value() -> None:
+    """The attributes are escaped at the sink too, whatever reached the entry."""
+    entry = dataclasses.replace(ENTRY, source='A" x="1', content_item_type="t<'")
+    xml = P.preset_xml(entry)
+    assert 'source="A&quot; x=&quot;1"' in xml and "type=\"t&lt;&#x27;\"" in xml

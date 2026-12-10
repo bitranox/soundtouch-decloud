@@ -471,3 +471,43 @@ def test_find_and_onboard_agree_on_whether_the_urls_are_done(
     state = _with_urls(values, service)
     url_verdicts = {F.SpeakerVerdict.NEEDS_MIGRATION, F.SpeakerVerdict.OTHER_SERVICE}
     assert (F.classify(state) in url_verdicts) == (not O.migration_verdict(_urls(values), service).ok)
+
+
+# --- unreadable says WHY, and advises a restart only where booting explains it (R9-2) ----------
+
+
+def _closed_17000() -> F.SpeakerState:
+    """A hardened or --close-17000 speaker: everything over HTTP answers, the URLs cannot be read."""
+    return dataclasses.replace(
+        _state(ports={SSH_PORT: True, TELNET_PORT: False, API_PORT: True}),
+        urls=None, cloud_leftovers=None, registry=None,
+        telnet_error=f"diagnostic port {TELNET_PORT} closed, so the service URLs were not read")
+
+
+def test_a_closed_diagnostic_port_is_not_blamed_on_booting() -> None:
+    state = _closed_17000()
+    assert state.verdict == F.SpeakerVerdict.UNREADABLE
+    advice = state.advice
+    assert "17000" in advice and "closed" in advice
+    assert "restart" not in advice.lower() and "90 seconds" not in advice
+
+
+def test_an_unfetchable_registry_points_at_the_service_not_the_speaker() -> None:
+    state = _state(registry=RegistryCheck(verdict=RegistryVerdict.UNREADABLE,
+                                          error="connection refused"))
+    assert state.verdict == F.SpeakerVerdict.UNREADABLE
+    advice = state.advice
+    assert "soundtouch_service.py health" in advice
+    assert "restart" not in advice.lower() and "90 seconds" not in advice
+
+
+def test_a_read_that_failed_while_booting_still_advises_the_wait() -> None:
+    state = _healthy_but(sources_error="timed out")
+    assert state.verdict == F.SpeakerVerdict.UNREADABLE
+    assert "90 seconds" in state.advice and "sources" in state.advice
+
+
+def test_each_cause_of_an_unreadable_speaker_gets_its_own_advice() -> None:
+    state = dataclasses.replace(_closed_17000(), presets_error="timed out", preset_count=None)
+    advice = state.advice
+    assert "17000" in advice and "90 seconds" in advice and "presets" in advice

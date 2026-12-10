@@ -11,7 +11,9 @@ on a vanilla ST10 running 27.0.6 a probe found `envswitch` itself missing from t
 while other units on the same firmware family accept it. Treat a missing `envswitch` as a
 property of that unit, not a broken speaker: no script checks for it in advance, and its reply
 shows in the `telnet` array of the `migrate` or `enable-ssh` envelope. Say so to the owner rather
-than retrying.
+than retrying. Where the port is closed, `soundtouch_find.py` cannot read the service URLs and says
+`unreadable` with a `telnet_error` naming the closed port; waiting or rebooting does not change
+that. Whether such a speaker is set up shows in what it plays (onboard's `play`).
 
 ## Port 22 and the clock
 
@@ -318,6 +320,8 @@ re-migrate, re-pair, rename and restore presets, with no need to re-run the SSH-
 AfterTouch also ships `soundtouch-cli`, which covers similar ground (`setup enable-ssh`,
 `setup migrate`, `setup remote-services`, `setup inspect`, `preset store`, `account pair`) and has
 options this skill does not wrap, notably `--authorized-key` to install a key instead of relying on
-the empty-password login, and `--close-17000` to firewall off the diagnostic port. Worth knowing it
+the empty-password login, and `--close-17000` to firewall off the diagnostic port (after which
+`soundtouch_find.py` can no longer read the speaker's service URLs and calls it `unreadable` for
+good, and onboard's `migrate` cannot reach it). Worth knowing it
 exists, and worth reading when a device does something the scripts here do not cover. The procedures
 in this skill are the ones tested here, and are what its scripts implement.

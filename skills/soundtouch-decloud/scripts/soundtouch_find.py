@@ -44,7 +44,7 @@ except ModuleNotFoundError:  # pragma: no cover - direct execution from another 
                                  service_urls, telnet_run)
 
 __all__ = ["DeviceInfo", "DiscoveredDevice", "SpeakerState", "SpeakerVerdict", "account_inferred",
-           "build_parser", "classify", "describe_state", "parse_info", "speaker_state", "main", "run"]
+           "build_parser", "classify", "describe_state", "unreadable_advice", "parse_info", "speaker_state", "main", "run"]
 
 ACCOUNT_INFERRED_NOTE = "radio READY although /info names no account"
 
@@ -137,7 +137,14 @@ class SpeakerState:
 
     @property
     def advice(self) -> str:
-        return describe_state(self.verdict)
+        verdict = self.verdict
+        if verdict == SpeakerVerdict.UNREADABLE:
+            return unreadable_advice(self)
+        return describe_state(verdict)
+
+    def port_17000_closed(self) -> bool:
+        """The URLs were not read because the diagnostic port is shut, not because a read failed."""
+        return self.telnet_error is not None and not self.ports.get(TELNET_PORT, False)
 
     def to_json(self) -> dict[str, object]:
         out: dict[str, object] = {"ip": self.ip,
@@ -271,12 +278,12 @@ _ADVICE: Mapping[SpeakerVerdict, str] = {
         "in the service's settings.json (or its Settings page), restart it, "
         "then restart every speaker: a speaker reads these addresses when it "
         "starts and keeps the old ones until it restarts."),
+    # Only the verdict's general meaning: a speaker's own advice names each cause and its fix
+    # (unreadable_advice), because the right action differs per cause.
     SpeakerVerdict.UNREADABLE: (
         "This speaker answers on the network but did not answer every question "
         "about itself (its account, service addresses, radio registry, radio "
-        "sources or presets), so nothing can be "
-        "said about those yet. If it was just restarted, give it about 90 "
-        "seconds and look again; if it stays this way, restart it."),
+        "sources or presets), so nothing can be said about those yet."),
     SpeakerVerdict.NEEDS_ACCOUNT: (
         "This speaker has no account attached, so it will not load any radio at "
         "all until one is bound to it."),
@@ -297,6 +304,43 @@ _ADVICE: Mapping[SpeakerVerdict, str] = {
 def describe_state(verdict: SpeakerVerdict) -> str:
     """What to tell a non-technical owner, in their words rather than ours."""
     return _ADVICE[verdict]
+
+
+_UNREADABLE_LEAD = ("This speaker answers on the network, but part of it could not be read, so "
+                    "nothing is claimed about that part yet.")
+_PORT_CLOSED = (f"Its diagnostic port {TELNET_PORT} is closed - some firmware ships it closed, "
+                f"and AfterTouch's --close-17000 shuts it on purpose - so its service addresses "
+                f"could not be checked. That is how this speaker is set up, not a sign that it "
+                f"is still starting, and it stays this way. If its radio and presets play, it is "
+                f"set up; soundtouch_onboard.py play proves that for one preset.")
+_REGISTRY_UNFETCHED = ("The radio registry this speaker reads could not be fetched from here "
+                       "(registry.error says why): usually the service is not running or not "
+                       "reachable from this machine. Check the service with "
+                       "soundtouch_service.py health --service <service>; the speaker itself is "
+                       "not the cause.")
+
+
+def unreadable_advice(state: SpeakerState) -> str:
+    """The advice for an unreadable speaker, one sentence per cause.
+
+    Waiting and restarting help only where a speaker that is still starting explains the failed
+    read. A closed port 17000 is permanent on hardened firmware and after --close-17000, and a
+    registry that cannot be fetched is the service's fault, not the speaker's: telling the owner
+    to restart the speaker for either sends them round in a loop.
+    """
+    unread = state.not_read()
+    booting = [part for part in unread
+               if part != "registry" and not (part == "service URLs" and state.port_17000_closed())]
+    sentences = [_UNREADABLE_LEAD]
+    if state.port_17000_closed():
+        sentences.append(_PORT_CLOSED)
+    if "registry" in unread:
+        sentences.append(_REGISTRY_UNFETCHED)
+    if booting:
+        sentences.append(f"It did not answer about its {', '.join(booting)} (the matching "
+                         f"*_error says why). If it was just restarted, give it about 90 seconds "
+                         f"and look again; if it stays this way, restart it.")
+    return " ".join(sentences)
 
 
 def parse_info(raw: str) -> DeviceInfo:

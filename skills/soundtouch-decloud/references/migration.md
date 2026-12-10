@@ -152,8 +152,10 @@ later checks, and says so in the speaker's `account_inferred` field rather than 
 `needs-account`. Opening SSH on such a speaker still needs onboard's `--assume-paired`
 (access-and-rooting.md), because that check runs on `/info` alone. `unreadable` means a read of `/info`,
 `/sources`, `/presets`, the service URLs or the registry failed (`not_read` lists which), so the account may be
-unknown rather than missing: give the speaker about 90 seconds after a restart and look
-again. A speaker that was registered to the Bose cloud brings its account with it; one that was
+unknown rather than missing. The advice names the cause: a read of `/info`, `/sources` or `/presets`
+that failed while the speaker starts passes after about 90 seconds; a closed port 17000 does not
+pass with time (see access-and-rooting.md); an unreadable registry is the service's fault, checked
+with `soundtouch_service.py health --service <service>`. A speaker that was registered to the Bose cloud brings its account with it; one that was
 factory reset does not. Ask the service which accounts it already knows, then bind:
 
 `<deviceId>` is the speaker's Ethernet MAC in upper case with no separators. Read it from the

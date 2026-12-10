@@ -342,6 +342,21 @@ def test_discovery_keeps_the_device_objects_and_skips_anything_else(
         {"name": "Kitchen", "device_id": "A0F6", "ip": ""}]
 
 
+@pytest.mark.parametrize("body", [[], [{"name": "Kitchen", "device_id": "A0F6", "ip_address": ""}]],
+                         ids=["empty-list", "no-address"])
+def test_no_speaker_found_yet_is_not_told_a_speaker_did_not_answer(
+        body: list[object], service: type[_DeviceList], capsys: pytest.CaptureFixture[str]) -> None:
+    """A fresh service has found nothing yet, which is normal during onboarding: there is no
+    speaker to press a button on, so the next step is discovery or --ip, not a silent speaker."""
+    service.body = json.dumps(body).encode()
+    rc = F.main(["--service", service.url])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 1 and out["ok"] is False and out["data"]["speakers"] == []
+    nxt = out["data"]["next"]
+    assert "No speaker" in nxt and "--ip" in nxt
+    assert "did not answer" not in nxt
+
+
 def test_parse_info_unescapes_the_speaker_name() -> None:
     raw = '<info deviceID="AABBCC0000A1"><name>Kitchen &amp; Dining</name></info>'
     assert F.parse_info(raw).name == "Kitchen & Dining"

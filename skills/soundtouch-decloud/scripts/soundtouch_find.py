@@ -48,6 +48,16 @@ __all__ = ["DeviceInfo", "DiscoveredDevice", "SpeakerState", "SpeakerVerdict", "
 
 ACCOUNT_INFERRED_NOTE = "radio READY although /info names no account"
 
+# Only discovery can leave the list empty (--ip always names a speaker), and a fresh service that
+# has found nothing yet is normal during onboarding: there is no speaker to press a button on.
+NOTHING_FOUND_NEXT = (
+    "No speaker found yet: the service lists none with an address. It finds speakers by itself "
+    "every few minutes when they are switched on and on the same network as the service, not a "
+    "guest network; ask the owner to press a button on each one, then run this again. On Docker "
+    "Desktop (--network ports) it cannot find them by itself: add each one by IP "
+    "(references/service-setup.md). A speaker whose address is known can be checked directly "
+    "with --ip <its address>.")
+
 # Probed in this order; the order is also the key order of the printed "ports" object.
 PROBED_PORTS = (SSH_PORT, TELNET_PORT, API_PORT)
 
@@ -501,7 +511,9 @@ def run(argv: list[str] | None = None, *, link: SpeakerLink | None = None) -> in
         states.append(speaker_state(ip, service, link))
     data["speakers"] = [state.to_json() for state in states]
     ok = bool(states) and all(s.verdict != SpeakerVerdict.NOT_ANSWERING for s in states)
-    if not ok:
+    if not states:
+        data["next"] = NOTHING_FOUND_NEXT
+    elif not ok:
         data["next"] = ("At least one speaker did not answer. Ask the owner to press a button on "
                         "it, then run this again.")
     return emit_envelope("find", ok, data)

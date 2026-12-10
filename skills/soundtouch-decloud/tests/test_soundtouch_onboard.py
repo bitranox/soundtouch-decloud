@@ -523,3 +523,109 @@ def test_a_press_that_changes_the_station_is_proof(
     out = json.loads(capsys.readouterr().out)
     assert rc == 0, out
     assert out["data"]["proof"] == "changed"
+
+
+# --- nothing that changes a speaker runs without --confirm (R5-1) ----------------------------
+
+
+class RecordingBox(FakeBox):
+    """FakeBox that also counts every POST and answers /info with a bound account."""
+
+    def __init__(self) -> None:
+        super().__init__(source="LOCAL_INTERNET_RADIO")
+        self.posts: list[str] = []
+
+    def get(self, url: str, timeout: float = 8.0) -> str:
+        if url.endswith("/info"):
+            return "<info><margeAccountUUID>1234567</margeAccountUUID></info>"
+        return super().get(url, timeout)
+
+    def post(self, ip: str, path: str, body: str) -> None:
+        self.posts.append(path)
+        super().post(ip, path, body)
+
+
+def _port_closed(_ip: str, _port: int, timeout: float = 3.0) -> bool:
+    return False
+
+
+@pytest.mark.parametrize("argv", [
+    ["--service", "http://192.0.2.10:8000", "migrate"],
+    ["reboot"],
+    ["--service", "http://192.0.2.10:8000", "enable-ssh"],
+])
+def test_a_change_without_confirm_sends_nothing(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], argv: list[str]) -> None:
+    box = RecordingBox()
+    speaker = TelnetSpeaker(LOCAL)
+    _box(monkeypatch, box)
+    monkeypatch.setattr(O, "telnet_run", speaker.run)
+    monkeypatch.setattr(O, "port_open", _port_closed)
+    rc = O.main(["--ip", "192.0.2.31", *argv])
+    out = json.loads(capsys.readouterr().out)
+    assert (rc, out["ok"]) == (1, False)
+    assert "--confirm" in json.dumps(out["data"])
+    assert (speaker.sent, box.posts, box.keys) == ([], [], [])
+
+
+# --- migrate and state, the read-back judged through main (R5-2) -----------------------------
+
+
+def test_migrate_with_a_truncated_reply_is_a_no(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """A reply that never reached the prompt may have been cut before the speaker took it."""
+    rc, out = _migrate(monkeypatch, capsys, TelnetSpeaker(LOCAL, complete=False),
+                       "--service", "http://192.0.2.10:8000", "migrate", "--confirm")
+    assert rc == 1 and out["ok"] is False
+    assert out["data"]["truncated_replies"]
+
+
+def test_migrate_with_a_cloud_url_left_in_the_read_back_is_a_no(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    left = dict(LOCAL) | {UrlField.STATS: "https://events.api.bosecm.com"}
+    rc, out = _migrate(monkeypatch, capsys, TelnetSpeaker(left),
+                       "--service", "http://192.0.2.10:8000", "migrate", "--confirm")
+    assert rc == 1 and out["ok"] is False
+    assert out["data"]["cloud_leftovers"] == {"statsServerUrl": "https://events.api.bosecm.com"}
+
+
+def test_migrate_whose_read_back_is_exactly_what_was_written_is_a_yes(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    rc, out = _migrate(monkeypatch, capsys, TelnetSpeaker(LOCAL),
+                       "--service", "http://192.0.2.10:8000", "migrate", "--confirm")
+    assert rc == 0 and out["ok"] is True and out["data"]["not_as_written"] == {}
+
+
+def test_state_with_a_cloud_url_left_is_a_no(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    box = FakeBox()
+    monkeypatch.setattr(O, "http_get", box.get)
+    left = dict(LOCAL) | {UrlField.BMX_REGISTRY: "https://content.api.bose.io/bmx/registry/v1/services"}
+    rc, out = _migrate(monkeypatch, capsys, TelnetSpeaker(left), "state")
+    assert rc == 1 and out["ok"] is False
+    assert "bmxRegistryUrl" in out["data"]["cloud_leftovers"]
+
+
+def test_state_of_a_fully_local_speaker_is_a_yes(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    box = FakeBox()
+    monkeypatch.setattr(O, "http_get", box.get)
+    rc, out = _migrate(monkeypatch, capsys, TelnetSpeaker(LOCAL), "state")
+    assert rc == 0 and out["ok"] is True, out
+
+
+# --- reboot that never went down, through the command (R5-4) ---------------------------------
+
+
+def test_a_reboot_the_speaker_never_acted_on_is_a_no(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    box = FakeBox(volume=41)
+    _box(monkeypatch, box)
+
+    def never_down(*_args: object, **_kwargs: object) -> float | None:
+        return None
+    monkeypatch.setattr(O, "wait_down", never_down)
+    rc = O.main(["--ip", "192.0.2.31", "reboot", "--confirm"])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 1 and out["ok"] is False
+    assert "never went down" in out["data"]["error"]

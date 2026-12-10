@@ -399,6 +399,10 @@ def _fetch_head(url: str, timeout: float = 8.0) -> tuple[int | None, str, str]:
             return resp.status, resp.headers.get("Content-Type", ""), head.decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         return exc.code, "", ""
+    except http.client.RemoteDisconnected:
+        # A subclass of BadStatusLine, but the server sent nothing at all: no answer, which is what
+        # a dead station gives, not an answer in something other than HTTP.
+        return None, "", ""
     except http.client.BadStatusLine as exc:
         raise NotHttpAnswer(str(exc)) from exc  # BadStatusLine carries the line as its message
     except http.client.HTTPException as exc:

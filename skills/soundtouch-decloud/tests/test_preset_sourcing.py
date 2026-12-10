@@ -421,6 +421,14 @@ def test_an_answer_that_is_not_http_is_unreadable_not_a_traceback() -> None:
     assert verdict.verdict == StreamKind.UNREADABLE
 
 
+def test_a_server_that_closes_without_answering_is_dead_not_unreadable() -> None:
+    """No answer at all is what a dead station gives; `unreadable` says the server answered in
+    something that is not HTTP, and sends the owner looking for the wrong cause (R8-6)."""
+    with _raw_stream(b"") as url:
+        verdict = P.stream_verdict(url)
+    assert verdict.verdict == StreamKind.DEAD
+
+
 def test_validate_reports_a_shoutcast_v1_stream_with_an_envelope(
         tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
     template = tmp_path / "t.json"

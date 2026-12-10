@@ -110,7 +110,8 @@ uv run scripts/soundtouch_presets.py validate --template <speaker>.json
 ```
 
 It fetches each `location` and reports per button: `audio` (playable), `playlist`, `hls`,
-`not-audio`, `dead`, `missing` for a hole `harvest` left and nobody has researched yet, or `kept`
+`not-audio`, `dead` (an error status, or no answer at all, a server that closes the connection
+without sending anything included), `missing` for a hole `harvest` left and nobody has researched yet, or `kept`
 for a non-radio preset it does not fetch, plus two for a server that answers but not in HTTP:
 `icy` (a SHOUTcast v1 `ICY 200 OK`; this check cannot read the stream, so play it on one speaker
 before relying on it) and `unreadable` (anything else). A `playlist` is never playable, because a preset built on

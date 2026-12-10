@@ -307,8 +307,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_play.add_argument("--expect", required=True,
                         help="station name that must appear (case-insensitive substring of "
                              "itemName). Required: without it an already-playing speaker passes "
-                             "trivially. A station already playing before the press counts only "
-                             "if the button stores exactly that name")
+                             "trivially. A station already playing before the press, even one "
+                             "still buffering, counts only if the button stores exactly that name")
     p_play.add_argument("--wait", type=float, default=60.0)
     p_play.add_argument("--confirm", action="store_true",
                         help="required: this starts audio on the speaker, at its current volume")
@@ -509,10 +509,11 @@ class PlayProof:
     """What a reading after the press must show to prove the PRESS played the expected station.
 
     Playing, and naming --expect (case-insensitive substring), and caused by the press: either the
-    speaker showed something other than `before` at some point after the press, or the station
+    speaker showed another STATION than `before` at some point after the press, or the station
     playing is exactly the name the pressed button stores (pressing the button of the station that
     already plays changes nothing on screen). The same station still playing from before the press
-    is not proof: the press may have reached nothing.
+    is not proof, and neither is its status changing: the station a wake resumed finishes
+    buffering on its own, so BUFFERING_STATE turning into PLAY_STATE says nothing about the press.
     """
 
     before: NowPlaying
@@ -524,7 +525,8 @@ class PlayProof:
         return f"{reading.item_name}/{reading.play_status}"
 
     def differs(self, reading: NowPlaying) -> bool:
-        return self.step(reading) != self.step(self.before)
+        """Another station than before the press; a status change alone does not count."""
+        return reading.item_name != self.before.item_name
 
     def judge(self, reading: NowPlaying, *, changed: bool) -> str | None:
         if not reading.is_playing or self.expect.lower() not in reading.item_name.lower():

@@ -640,3 +640,44 @@ def test_a_reboot_the_speaker_never_acted_on_is_a_no(
     out = json.loads(capsys.readouterr().out)
     assert rc == 1 and out["ok"] is False
     assert "never went down" in out["data"]["error"]
+
+
+# --- a status change of the same station is not the press playing it (R8-4) -------------------
+
+
+class WokenBuffering(FakeBox):
+    """POWER wakes the box onto the station it played last, still buffering; the preset press then
+    reaches nothing, and the woken station simply finishes buffering."""
+
+    def __init__(self) -> None:
+        super().__init__(source="STANDBY")
+        self.status = "PLAY_STATE"
+
+    def get(self, url: str, timeout: float = 8.0) -> str:
+        if url.endswith("/presets"):
+            return ('<presets><preset id="1"><ContentItem source="LOCAL_INTERNET_RADIO" '
+                    'type="stationurl" location="/station?data=x"><itemName>Other FM'
+                    "</itemName></ContentItem></preset></presets>")
+        if url.endswith("/now_playing"):
+            return (f'<nowPlaying source="{self.source}"><itemName>{self.station}</itemName>'
+                    f"<playStatus>{self.status}</playStatus></nowPlaying>")
+        return super().get(url, timeout)
+
+    def key(self, ip: str, name: str, **_k: object) -> None:
+        self.keys.append(name)
+        if name == "POWER":
+            self.source, self.station, self.status = "LOCAL_INTERNET_RADIO", "Example Radio", "BUFFERING_STATE"
+        else:
+            self.status = "PLAY_STATE"
+
+
+def test_the_woken_station_finishing_its_buffering_is_no_proof(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    box = WokenBuffering()
+    _box(monkeypatch, box)
+    rc = O.main(["--ip", "192.0.2.31", "play", "--preset", "1", "--expect", "Example Radio",
+                 "--confirm", "--wait", "0.3"])
+    out = json.loads(capsys.readouterr().out)
+    assert out["data"]["before"] == "Example Radio/BUFFERING_STATE"
+    assert out["data"]["proof"] is None
+    assert rc == 1 and out["ok"] is False

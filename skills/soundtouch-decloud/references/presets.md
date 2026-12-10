@@ -445,6 +445,8 @@ When checking that a second preset played, require the station NAME to change. W
 playing state passes instantly when the speaker is already playing the previous preset, which proves
 nothing at all. Onboard's `play` command applies this rule itself: it reads `/now_playing` right
 before the press (`before` in its output) and passes only when, after the press, the station named
-by `--expect` plays AND either the speaker showed something other than `before` (`proof: changed`)
-or the playing station is exactly the name the pressed button stores (`proof: preset-name`). The
-expected station still playing from before the press is not proof.
+by `--expect` plays AND either the speaker showed another station name than `before`
+(`proof: changed`) or the playing station is exactly the name the pressed button stores
+(`proof: preset-name`). The expected station still playing from before the press is not proof,
+and neither is that station's status changing (a station a wake resumed goes from buffering to
+playing on its own).

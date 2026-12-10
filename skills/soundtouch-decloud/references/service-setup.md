@@ -50,8 +50,11 @@ outside the range and nothing answers on it. Exit 1 means pick another, and the 
 `advice` says why: `inside` (the router can hand it out), `in-use` (something answers on it, which
 is expected when the service machine already holds it), or `other-subnet` (it is not on the
 network the router serves at all, named in the envelope's `network`). `no-answer` (exit 2) means
-no DHCP server replied on that interface. It runs on Linux only and needs root; without either,
-read the range from the router.
+no DHCP server replied on that interface, or it replied for only one of the two neighbours (each
+DISCOVER is sent up to three times first): run it again. Before saying `outside` it asks the server,
+by name, for an address it has just offered; `cannot-tell` (exit 2) means it did not offer that
+back, so it ignores requested addresses and the probe cannot read its range. It runs on Linux only
+and needs root; without either, or after `cannot-tell`, read the range from the router.
 
 ## Phase 3: Docker
 

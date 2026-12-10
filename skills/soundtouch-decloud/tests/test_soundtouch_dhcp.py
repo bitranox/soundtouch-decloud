@@ -196,7 +196,9 @@ def test_an_address_outside_the_pool_and_free_is_a_yes(capsys: pytest.CaptureFix
     rc, body = _run(server, capsys=capsys)
     assert rc == 0 and body["ok"] is True and body["command"] == "probe"
     assert _data(body)["verdict"] == "outside"
-    assert [socket.inet_ntoa(_options(p)[50]) for p in server.sent] == ["192.0.2.9", "192.0.2.11"]
+    # The two neighbours, then the control: the address just offered, asked for by name.
+    assert [socket.inet_ntoa(_options(p)[50]) for p in server.sent] == [
+        "192.0.2.9", "192.0.2.11", POOL_ADDRESS]
     assert server.closed
 
 
@@ -246,3 +248,77 @@ def test_without_root_it_says_so(capsys: pytest.CaptureFixture[str]) -> None:
                open_transport=refused, runner=lambda cmd: "")
     body = json.loads(capsys.readouterr().out)
     assert rc == 2 and "root" in str(_data(body)["error"])
+
+
+# --- a lost DISCOVER, a partial answer, a server that ignores the requested address ------------
+
+
+class LossyServer(FakeServer):
+    """Drops the first `lose` DISCOVERs whole, as a busy LAN or a slow server does."""
+
+    def __init__(self, answer: Callable[[str], Sequence[str]], *, lose: int) -> None:
+        super().__init__(answer)
+        self.lose = lose
+
+    def send(self, packet: bytes) -> None:
+        if self.lose > 0:
+            self.lose -= 1
+            self.sent.append(packet)
+            return
+        super().send(packet)
+
+
+def test_a_lost_discover_is_sent_again_within_the_deadline() -> None:
+    server = LossyServer(lambda requested: [POOL_ADDRESS], lose=1)
+    offers = D.discover(server, "192.0.2.11", xid=99, mac=MAC, timeout=1.0)
+    assert [o.yiaddr for o in offers] == [POOL_ADDRESS]
+    assert 2 <= len(server.sent) <= 3
+
+
+def test_a_discover_is_sent_at_most_three_times() -> None:
+    server = FakeServer(lambda requested: [])
+    assert D.discover(server, "192.0.2.11", xid=99, mac=MAC, timeout=1.0) == ()
+    assert len(server.sent) == 3
+
+
+def test_a_neighbour_that_got_no_offer_is_no_answer_not_outside() -> None:
+    """At the pool's edge the one neighbour whose DISCOVER was lost is exactly the one that would
+    have been offered back; reading its silence as 'not offered' calls an address inside 'outside'."""
+    asked = {"192.0.2.9": _offered(POOL_ADDRESS), "192.0.2.11": ()}
+    assert D.judge(asked, address="192.0.2.10", in_use=False) == D.PoolVerdict.NO_ANSWER
+
+
+def test_a_server_that_does_not_offer_back_what_it_just_offered_cannot_tell(
+        capsys: pytest.CaptureFixture[str]) -> None:
+    """Asked by name for the very address it offered a moment ago, a server that honours the
+    requested-address option offers it back. One that does not, offers something else - and then
+    'neighbours not offered back' says nothing about the range."""
+    # A server that never honours option 50: whatever is asked for, it offers its next free one.
+    offered = iter(["192.0.2.150", "192.0.2.151", "192.0.2.152", "192.0.2.153"])
+    rc, body = _run(FakeServer(lambda requested: [next(offered)]), capsys=capsys)
+    data = _data(body)
+    assert rc == 2 and body["ok"] is False and data["verdict"] == "cannot-tell"
+
+
+def test_a_server_that_offers_back_what_it_offered_passes_the_control(
+        capsys: pytest.CaptureFixture[str]) -> None:
+    server = FakeServer(lambda requested: [requested if requested == POOL_ADDRESS else POOL_ADDRESS])
+    rc, body = _run(server, capsys=capsys)
+    assert rc == 0 and _data(body)["verdict"] == "outside"
+    asked_for = [socket.inet_ntoa(_options(p)[50]) for p in server.sent]
+    assert asked_for == ["192.0.2.9", "192.0.2.11", POOL_ADDRESS]
+
+
+def test_ping_runs_before_the_neighbour_table_is_read(capsys: pytest.CaptureFixture[str]) -> None:
+    """The ping is what makes the kernel ask ARP; read the table first and it holds nothing yet."""
+    calls: list[list[str]] = []
+
+    def runner(cmd: Sequence[str]) -> str:
+        calls.append(list(cmd))
+        return "192.0.2.10 FAILED" if cmd[0] == "ip" else ""
+    D.run(["probe", "--address", "192.0.2.10", "--dev", "eth0"], platform="linux",
+          open_transport=lambda dev: FakeServer(lambda requested: [POOL_ADDRESS]), runner=runner)
+    capsys.readouterr()
+    assert [c[0] for c in calls] == ["ping", "ip"]
+    assert "192.0.2.10" in calls[0]
+    assert calls[1] == ["ip", "-4", "neigh", "show", "to", "192.0.2.10", "dev", "eth0"]

@@ -8,19 +8,26 @@ works for weeks and then collides when the router hands it to another device. Th
 DHCP page answers that directly; this answers it when there is no login, or a wrong password would
 lock the router's admin page.
 
-It sends one DHCPDISCOVER per NEIGHBOUR of the address (one below, one above), each from a throwaway
-MAC with the neighbour as the requested address. A server offers a requested address only when it
+It sends a DHCPDISCOVER per NEIGHBOUR of the address (one below, one above), each from a throwaway
+MAC with the neighbour as the requested address, and sends it again (three times at most within the
+deadline) while nothing answers: a lost DISCOVER must not read as "not offered". A server offers a requested address only when it
 lies in its pool, so an offer of the neighbour itself means the range reaches it. Both neighbours
 are asked because one alone misjudges an address at the pool's end, and the address itself is
 never asked: a server skips an address that is already in use, so its answer would read "outside"
-whenever the service machine already holds it. No DHCPREQUEST follows, so nothing is leased. It
-also checks over ARP whether something already answers on the address. A server asked for an
+whenever the service machine already holds it. A neighbour that got no offer at all, while the
+other did, leaves the question open (no-answer) rather than counting toward "outside". Before
+answering "outside" it checks that the server honours the requested address at all: it asks, by
+name and from the same MAC, for an address the server has just offered; a server that does not
+offer it back ignores the request, so its offers say nothing about the range (cannot-tell). No
+DHCPREQUEST follows, so nothing is leased. It also checks over ARP whether something already
+answers on the address. A server asked for an
 address off its own network offers from its pool instead, which alone would read as "outside", so
 the subnet mask in its offers decides that case: the address must lie in the network they name.
 
 Linux only (it binds to one interface), and as root (DHCP clients use port 68). Prints a JSON
 envelope: exit 0 outside the pool and free, 1 inside the pool, already in use or on another
-network, 2 no DHCP answer or the probe could not run.
+network, 2 no (or a partial) DHCP answer, a server that ignores the requested address, or the probe
+could not run.
 """
 
 from __future__ import annotations
@@ -41,7 +48,8 @@ from enum import StrEnum
 from typing import Protocol
 
 __all__ = ["MAGIC_COOKIE", "MAX_OFFERS", "DhcpOffer", "DhcpTransport", "PoolVerdict", "UdpTransport",
-           "build_discover", "build_parser", "discover", "judge", "main", "neighbour_in_use",
+           "build_discover", "build_parser", "discover", "honours_requested", "judge", "main",
+           "neighbour_in_use",
            "neighbours", "parse_offer", "run"]
 
 MAGIC_COOKIE = bytes([99, 130, 83, 99])
@@ -61,10 +69,14 @@ class PoolVerdict(StrEnum):
     IN_USE = "in-use"
     NO_ANSWER = "no-answer"
     OTHER_SUBNET = "other-subnet"
+    CANNOT_TELL = "cannot-tell"
 
 
 EXIT_CODES = {PoolVerdict.OUTSIDE: 0, PoolVerdict.INSIDE: 1, PoolVerdict.IN_USE: 1,
-              PoolVerdict.NO_ANSWER: 2, PoolVerdict.OTHER_SUBNET: 1}
+              PoolVerdict.NO_ANSWER: 2, PoolVerdict.OTHER_SUBNET: 1, PoolVerdict.CANNOT_TELL: 2}
+
+# How often one DISCOVER is sent while nothing answers it, spread over its deadline.
+DISCOVER_ATTEMPTS = 3
 
 ADVICE = {
     PoolVerdict.OUTSIDE: ("{address} is outside the router's DHCP range and nothing answers on it, so "
@@ -78,9 +90,14 @@ ADVICE = {
     PoolVerdict.OTHER_SUBNET: ("{address} is not on the network this DHCP server hands out "
                                "addresses in ({network}), so the speakers could not reach it. "
                                "Pick an address in {network}."),
-    PoolVerdict.NO_ANSWER: ("No DHCP server answered on {dev}. Check the interface name and that "
-                            "this machine is on the speakers' network, or read the range from the "
-                            "router's DHCP page."),
+    PoolVerdict.NO_ANSWER: ("No DHCP server answered on {dev}, or it answered for only one of the "
+                            "two neighbours of {address}. Run it again; if it stays this way, check "
+                            "the interface name and that this machine is on the speakers' network, "
+                            "or read the range from the router's DHCP page."),
+    PoolVerdict.CANNOT_TELL: ("The DHCP server did not offer back an address it had just offered "
+                              "when asked for it by name, so it ignores the requested address and "
+                              "its offers say nothing about its range. Read the range from the "
+                              "router's DHCP page."),
 }
 
 
@@ -210,10 +227,23 @@ def neighbours(address: str) -> tuple[str, ...]:
 
 def discover(transport: DhcpTransport, requested: str, *, xid: int, mac: bytes,
              timeout: float = 4.0) -> tuple[DhcpOffer, ...]:
-    """Send one DISCOVER for `requested` and collect the offers that answer it, at most MAX_OFFERS."""
-    transport.send(build_discover(xid, mac, requested))
+    """Send a DISCOVER for `requested` and collect the offers that answer it, at most MAX_OFFERS.
+
+    UDP drops packets, so a DISCOVER nothing answers is sent again, DISCOVER_ATTEMPTS times at most,
+    each with an equal share of `timeout`; the same xid lets a late offer to an earlier copy count.
+    """
+    share = timeout / DISCOVER_ATTEMPTS
     offers: list[DhcpOffer] = []
-    deadline = time.monotonic() + timeout
+    for _ in range(DISCOVER_ATTEMPTS):
+        transport.send(build_discover(xid, mac, requested))
+        offers += _collect(transport, xid, deadline=time.monotonic() + share)
+        if offers:
+            break
+    return tuple(offers[:MAX_OFFERS])
+
+
+def _collect(transport: DhcpTransport, xid: int, *, deadline: float) -> list[DhcpOffer]:
+    offers: list[DhcpOffer] = []
     while len(offers) < MAX_OFFERS:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -224,7 +254,7 @@ def discover(transport: DhcpTransport, requested: str, *, xid: int, mac: bytes,
         offer = parse_offer(data, xid)
         if offer is not None:
             offers.append(offer)
-    return tuple(offers)
+    return offers
 
 
 def served_networks(asked: Mapping[str, Sequence[DhcpOffer]]) -> tuple[ipaddress.IPv4Network, ...]:
@@ -240,7 +270,9 @@ def judge(asked: Mapping[str, Sequence[DhcpOffer]], *, address: str, in_use: boo
     neighbour comes back and the offers alone would read as "outside the range". The mask the
     offers carry tells that case apart; an offer without one cannot, and is judged as before.
     """
-    if not any(asked.values()):
+    # A neighbour with no offer at all is a DISCOVER that went unanswered, not a refusal: counting
+    # its silence as "not offered back" calls an address at the pool's edge outside.
+    if not all(asked.values()):
         return PoolVerdict.NO_ANSWER
     networks = served_networks(asked)
     if networks and not any(ipaddress.IPv4Address(address) in net for net in networks):
@@ -280,20 +312,47 @@ def _emit(ok: bool, data: dict[str, object], code: int) -> int:
     return code
 
 
+def _throwaway_mac() -> bytes:
+    return bytes([0x02, 0, 0]) + os.urandom(3)
+
+
+def honours_requested(transport: DhcpTransport, asked: Mapping[str, Sequence[DhcpOffer]],
+                      macs: Mapping[str, bytes]) -> dict[str, object]:
+    """Does the server offer an address it just offered when asked for it by name?
+
+    Every "outside" rests on the server honouring option 50: one that ignores it never offers a
+    neighbour back, whatever its range. So the control re-requests, from the same MAC, the first
+    address it offered, and records whether that comes back.
+    """
+    neighbour, offer = next((n, o[0]) for n, o in asked.items() if o)
+    again = discover(transport, offer.yiaddr, xid=random.getrandbits(32), mac=macs[neighbour])
+    return {"requested": offer.yiaddr, "offered": [o.yiaddr for o in again],
+            "honoured": any(o.yiaddr == offer.yiaddr for o in again)}
+
+
 def _probe(address: str, dev: str, transport: DhcpTransport,
            runner: Callable[[Sequence[str]], str]) -> int:
-    asked = {neighbour: discover(transport, neighbour, xid=random.getrandbits(32),
-                                 mac=bytes([0x02, 0, 0]) + os.urandom(3))
-             for neighbour in neighbours(address)}
+    macs = {neighbour: _throwaway_mac() for neighbour in neighbours(address)}
+    asked = {neighbour: discover(transport, neighbour, xid=random.getrandbits(32), mac=mac)
+             for neighbour, mac in macs.items()}
     runner(["ping", "-c", "2", "-W", "1", address])  # makes the kernel ask ARP for the address
     entry = runner(["ip", "-4", "neigh", "show", "to", address, "dev", dev]).strip()
     verdict = judge(asked, address=address, in_use=neighbour_in_use(entry))
+    control: dict[str, object] | None = None
+    if verdict == PoolVerdict.OUTSIDE:
+        control = honours_requested(transport, asked, macs)
+        if not control["honoured"]:
+            verdict = PoolVerdict.CANNOT_TELL
     network = ", ".join(str(net) for net in served_networks(asked)) or None
     data: dict[str, object] = {
         "address": address, "dev": dev,
         "asked": {neighbour: [offer.to_json() for offer in offers] for neighbour, offers in asked.items()},
-        "neighbour_entry": entry or None, "network": network, "verdict": verdict.value,
-        "advice": ADVICE[verdict].format(address=address, dev=dev, network=network)}
+        "unanswered": [neighbour for neighbour, offers in asked.items() if not offers],
+        "neighbour_entry": entry or None, "network": network}
+    if control is not None:
+        data["control"] = control
+    data |= {"verdict": verdict.value,
+             "advice": ADVICE[verdict].format(address=address, dev=dev, network=network)}
     return _emit(verdict == PoolVerdict.OUTSIDE, data, EXIT_CODES[verdict])
 
 

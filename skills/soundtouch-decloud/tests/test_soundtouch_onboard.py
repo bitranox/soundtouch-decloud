@@ -90,6 +90,17 @@ def test_wait_up_returns_none_when_it_never_comes_back(monkeypatch: pytest.Monke
     assert O.wait_up("192.0.2.31", limit=0.3) is None
 
 
+def test_wait_up_measures_the_return_on_the_api_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[int] = []
+
+    def port_open(_ip: str, port: int, timeout: float = 3.0) -> bool:
+        asked.append(port)
+        return True
+    monkeypatch.setattr(O, "port_open", port_open)
+    assert O.wait_up("192.0.2.31", limit=5) == 0.0
+    assert asked == [O.API_PORT]
+
+
 class FakeBox:
     """A speaker at its HTTP edge: a volume a reboot resets, and a now_playing a key changes."""
 

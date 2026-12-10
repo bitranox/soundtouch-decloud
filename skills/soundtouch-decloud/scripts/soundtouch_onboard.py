@@ -254,13 +254,8 @@ def wait_down(ip: str, limit: float = 60.0, *, link: SpeakerLink | None = None) 
 
 
 def wait_up(ip: str, limit: float = 180.0, *, link: SpeakerLink | None = None) -> float | None:
-    link = _link() if link is None else link
-    start = time.monotonic()
-    while time.monotonic() - start < limit:
-        if link.port_open(ip, API_PORT, timeout=2):
-            return round(time.monotonic() - start, 1)
-        time.sleep(3)
-    return None
+    """How long until the speaker's API port accepts again, or None inside the limit."""
+    return wait_port(ip, API_PORT, limit, link=link)
 
 
 def wait_port(ip: str, port: int, limit: float, *, link: SpeakerLink | None = None) -> float | None:

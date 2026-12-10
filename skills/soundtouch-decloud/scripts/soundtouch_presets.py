@@ -9,15 +9,16 @@
     uv run scripts/soundtouch_presets.py validate --template speaker.json
     uv run scripts/soundtouch_presets.py backup  --ip 192.0.2.31 --outdir ./backup
     uv run scripts/soundtouch_presets.py check   --ip 192.0.2.31 --template speaker.json
-    uv run scripts/soundtouch_presets.py restore --ip 192.0.2.31 --template speaker.json --confirm
-    uv run scripts/soundtouch_presets.py restore --ip 192.0.2.31 --template speaker.json --service http://192.0.2.10:8000 --absolute --confirm
+    uv run scripts/soundtouch_presets.py restore --ip 192.0.2.31 --template speaker.json --outdir ./backup --confirm
+    uv run scripts/soundtouch_presets.py restore --ip 192.0.2.31 --template speaker.json --service http://192.0.2.10:8000 --absolute --outdir ./backup --confirm
     uv run scripts/soundtouch_presets.py relativize --ip 192.0.2.31 --outdir ./backup --confirm
 
 Presets are written in the relative Orion form, which follows the service to a new address;
 --absolute writes the host in, for firmware that cannot resolve a relative location. `relativize`
 stores every host-bound preset on a speaker (absolute Orion, or the legacy /custom/v1/playback form)
 again in the relative form; `check` and `restore` name those buttons under "host_bound", as a
-warning that does not change the exit code.
+warning that does not change the exit code. `restore` and `relativize` save the presets to --outdir
+before their first write, and write nothing when that backup fails.
 Nothing is written without --confirm.
 Every subcommand prints a JSON envelope: exit 0 yes, 1 no, 2 error.
 """
@@ -441,7 +442,8 @@ def stream_verdict(url: str, *, fetch: Fetch = _fetch_head, depth: int = 1) -> S
 _SPEAKER_HELP = {
     Command.BACKUP: "save the speaker's presets, info, recents and sources, one XML file each",
     Command.CHECK: "say which template buttons the speaker does not hold yet; writes nothing",
-    Command.RESTORE: "write the template buttons the speaker does not hold yet (with --confirm)",
+    Command.RESTORE: "write the template buttons the speaker does not hold yet, after a backup "
+                     "(with --confirm)",
     Command.RELATIVIZE: "store every host-bound radio preset again in the relative form, after a "
                         "backup (with --confirm)",
 }
@@ -455,10 +457,11 @@ def build_parser() -> argparse.ArgumentParser:
     for name in (Command.BACKUP, Command.CHECK, Command.RESTORE, Command.RELATIVIZE):
         p = sub.add_parser(name, help=_SPEAKER_HELP[name])
         p.add_argument("--ip", required=True, help="the speaker's IP address")
-        if name in (Command.BACKUP, Command.RELATIVIZE):
-            p.add_argument("--outdir", default=".", help="where the backup taken first is saved"
-                           if name == Command.RELATIVIZE else "where the backup is saved")
-        else:
+        if name in (Command.BACKUP, Command.RELATIVIZE, Command.RESTORE):
+            p.add_argument("--outdir", default=".", help="where the backup is saved"
+                           if name == Command.BACKUP else "where the backup taken before the "
+                                                          "first write is saved")
+        if name in (Command.CHECK, Command.RESTORE):
             p.add_argument("--template", required=True)
         if name == Command.RESTORE:
             p.add_argument("--service", default="",
@@ -562,21 +565,30 @@ def _check_or_restore(args: argparse.Namespace, cmd: Command, emit: Emit,
 
 def _restore(args: argparse.Namespace, todo: Sequence[PresetEntry], wanted: Sequence[PresetEntry],
              emit: Emit, link: SpeakerLink) -> int:
+    """Write the buttons, after the same backup relativize takes: a restore that stops part way
+    has overwritten buttons whose old content would otherwise exist only if `backup` was run."""
+    saved = _backup(args.ip, args.outdir, link)
+    if not saved.presets_path:
+        return emit(False, {"error": "could not back the presets up first, so nothing was written",
+                            "saved": saved.to_json()}, code=2)
     wrote: list[str] = []
     for entry in sorted(todo, key=lambda p: p.button_number):
         try:
             _store(args.ip, entry, service=args.service if args.absolute else "", link=link)
             wrote.append(entry.name)
         except SpeakerError as exc:
-            return emit(False, {"wrote": wrote, "error": f"{entry.name}: {exc}"}, code=2)
+            return emit(False, {"wrote": wrote, "error": f"{entry.name}: {exc}",
+                                "backup": saved.presets_path}, code=2)
         time.sleep(0.5)
     try:
         current = link.get(f"http://{args.ip}:{API_PORT}/presets")
     except SpeakerError as exc:
-        return emit(False, {"wrote": wrote, "error": f"written, but not read back: {exc}"}, code=2)
+        return emit(False, {"wrote": wrote, "error": f"written, but not read back: {exc}",
+                            "backup": saved.presets_path}, code=2)
     after = slots_to_write(parse_presets(current), wanted)
     return emit(not after, {"wrote": wrote, "still_missing": [p.location for p in after],
-                            "sharing": SHARING_NOTE, **_host_bound_report(current)})
+                            "backup": saved.presets_path, "sharing": SHARING_NOTE,
+                            **_host_bound_report(current)})
 
 
 def main(argv: list[str] | None = None) -> int:

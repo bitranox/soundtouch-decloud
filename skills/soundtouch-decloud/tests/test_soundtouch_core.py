@@ -795,7 +795,7 @@ def test_restore_answers_a_reply_that_is_not_http_with_an_envelope(
                                                  "location": "https://a.example/s"}]}),
                         encoding="utf-8")
     rc = P.run(["restore", "--ip", speaker_answering_garbage, "--template", str(template),
-                "--confirm"], link=_link(get=_empty_and_mounted))
+                "--outdir", str(tmp_path), "--confirm"], link=_link(get=_empty_and_mounted))
     out = json.loads(capsys.readouterr().out)
     assert rc == 2 and out["ok"] is False and "A:" in out["data"]["error"]
 

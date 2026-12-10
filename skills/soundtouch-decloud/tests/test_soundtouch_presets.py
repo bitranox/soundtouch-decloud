@@ -259,7 +259,7 @@ def test_restore_writes_the_relative_form(monkeypatch: pytest.MonkeyPatch, tmp_p
     _fake(monkeypatch, speaker)
     template = dict(GOOD, presets=[dict(GOOD_PRESET, buttonNumber=3)])
     rc = P.main(["restore", "--ip", "192.0.2.31", "--template", _write(tmp_path, template),
-                 "--confirm"])
+                 "--outdir", str(tmp_path), "--confirm"])
     assert rc == 0, capsys.readouterr().out
     assert speaker.location.startswith("/station?data=")
 
@@ -275,7 +275,8 @@ def test_restore_absolute_writes_the_service_host(monkeypatch: pytest.MonkeyPatc
     _fake(monkeypatch, speaker)
     template = dict(GOOD, presets=[dict(GOOD_PRESET, buttonNumber=3)])
     rc = P.main(["restore", "--ip", "192.0.2.31", "--template", _write(tmp_path, template),
-                 "--service", "http://192.0.2.10:8000", "--absolute", "--confirm"])
+                 "--service", "http://192.0.2.10:8000", "--absolute", "--outdir", str(tmp_path),
+                 "--confirm"])
     assert rc == 0, capsys.readouterr().out
     assert speaker.location.startswith("http://192.0.2.10:8000/core02/")
 
@@ -284,7 +285,8 @@ def _restore(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.Cap
              speaker: FakeSpeaker, *extra: str):
     _fake(monkeypatch, speaker)
     template = dict(GOOD, presets=[dict(GOOD_PRESET, buttonNumber=3)])
-    rc = P.main(["restore", "--ip", "192.0.2.31", "--template", _write(tmp_path, template), *extra])
+    rc = P.main(["restore", "--ip", "192.0.2.31", "--template", _write(tmp_path, template),
+                 "--outdir", str(tmp_path), *extra])
     return rc, json.loads(capsys.readouterr().out)["data"]
 
 
@@ -462,7 +464,7 @@ def test_a_restore_the_speaker_did_not_keep_is_a_no(
     monkeypatch.setattr(P.time, "sleep", _no_sleep)
     template = dict(GOOD, presets=[dict(GOOD_PRESET, buttonNumber=3)])
     rc = P.main(["restore", "--ip", "192.0.2.31", "--template", _write(tmp_path, template),
-                 "--confirm"])
+                 "--outdir", str(tmp_path), "--confirm"])
     out = json.loads(capsys.readouterr().out)
     assert rc == 1 and out["ok"] is False and speaker.stored
     assert out["data"]["still_missing"] == [GOOD_PRESET["location"]]
@@ -532,3 +534,44 @@ def test_an_empty_harvest_names_both_cases(tmp_path: Path, capsys: pytest.Captur
     assert rc == 1
     nxt = out["data"]["next"]
     assert "take a new backup" in nxt and "needs-presets" in nxt and "older backup" not in nxt
+
+
+# --- restore backs the presets up before its first write, as relativize does (R3-7) -----------
+
+
+def test_restore_backs_the_presets_up_before_it_writes(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A restore that stops after some buttons has overwritten them; the backup is what holds
+    what they were."""
+    speaker = FakeSpeaker("https://old.example.com/gone")
+    _fake(monkeypatch, speaker)
+    template = dict(GOOD, presets=[dict(GOOD_PRESET, buttonNumber=3)])
+    outdir = tmp_path / "backup"
+    rc = P.main(["restore", "--ip", "192.0.2.31", "--template", _write(tmp_path, template),
+                 "--outdir", str(outdir), "--confirm"])
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert rc == 0, data
+    saved = Path(str(data.get("backup", "")))
+    assert saved.parent == outdir and saved.name.endswith("-presets.xml")
+    assert "https://old.example.com/gone" in saved.read_text(encoding="utf-8")
+
+
+def test_restore_writes_nothing_when_the_backup_read_fails(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    speaker = FakeSpeaker("https://old.example.com/gone")
+    calls = {"presets": 0}
+
+    def get(url: str, timeout: float = 8.0) -> str:
+        if url.endswith("/presets"):
+            calls["presets"] += 1
+            if calls["presets"] > 1:  # the plan read answers, the backup read does not
+                raise P.SpeakerError("timed out")
+        return speaker.get(url, timeout)
+    monkeypatch.setattr(P, "http_get", get)
+    monkeypatch.setattr(P, "_post_preset", speaker.post)
+    template = dict(GOOD, presets=[dict(GOOD_PRESET, buttonNumber=3)])
+    rc = P.main(["restore", "--ip", "192.0.2.31", "--template", _write(tmp_path, template),
+                 "--outdir", str(tmp_path / "backup"), "--confirm"])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["ok"] is False and speaker.stored == []
+    assert "nothing was written" in out["data"]["error"]

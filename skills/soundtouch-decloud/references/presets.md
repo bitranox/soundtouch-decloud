@@ -266,8 +266,13 @@ writes, so neither these files nor the presets name the service's address (unles
 uv run scripts/soundtouch_presets.py check --ip <speaker-ip> --template <speaker>.json
 
 # writes the buttons that are wrong - run it by hand, once, when check says so
-uv run scripts/soundtouch_presets.py restore --ip <speaker-ip> --template <speaker>.json --confirm
+uv run scripts/soundtouch_presets.py restore --ip <speaker-ip> --template <speaker>.json --outdir ./backup --confirm
 ```
+
+Before its first write `restore` saves the speaker's presets to `--outdir` (the current directory
+without it), the same backup `relativize` takes, and names that file as `backup` in the envelope;
+when the backup cannot be taken it writes nothing (exit 2). A restore that stops part way has
+then still not lost the buttons it overwrote.
 
 ### Converting host-bound presets to the relative form
 
@@ -293,7 +298,7 @@ run `relativize` again for it.
 
 ```bash
 uv run scripts/soundtouch_presets.py harvest --backup <backup-presets.xml> --out restore-me.json
-uv run scripts/soundtouch_presets.py restore --ip <speaker-ip> --template restore-me.json --confirm
+uv run scripts/soundtouch_presets.py restore --ip <speaker-ip> --template restore-me.json --outdir ./backup --confirm
 ```
 
 Check the registry first (`soundtouch_service.py health --service <service>`): a relative preset resolves through it,

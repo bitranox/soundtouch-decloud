@@ -449,3 +449,32 @@ def test_relativize_writes_nothing_when_the_backup_read_fails(
     out = json.loads(capsys.readouterr().out)
     assert rc == 2 and out["ok"] is False and speaker.stored == []
     assert "nothing was written" in out["data"]["error"]
+
+
+# --- restore: read-back mismatch and the not-mounted refusal (R5-3) ---------------------------
+
+
+def test_a_restore_the_speaker_did_not_keep_is_a_no(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Every write accepted, the old preset still there afterwards: a speaker in its boot window."""
+    speaker = StubbornSpeaker("https://old.example.com/gone")
+    _fake(monkeypatch, speaker)
+    monkeypatch.setattr(P.time, "sleep", _no_sleep)
+    template = dict(GOOD, presets=[dict(GOOD_PRESET, buttonNumber=3)])
+    rc = P.main(["restore", "--ip", "192.0.2.31", "--template", _write(tmp_path, template),
+                 "--confirm"])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 1 and out["ok"] is False and speaker.stored
+    assert out["data"]["still_missing"] == [GOOD_PRESET["location"]]
+
+
+def test_a_restore_before_the_radio_source_is_mounted_writes_nothing(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    speaker = FakeSpeaker("https://old.example.com/gone", radio="UNAVAILABLE")
+    _fake(monkeypatch, speaker)
+    template = dict(GOOD, presets=[dict(GOOD_PRESET, buttonNumber=3)])
+    rc = P.main(["restore", "--ip", "192.0.2.31", "--template", _write(tmp_path, template),
+                 "--confirm"])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 1 and out["ok"] is False and speaker.stored == []
+    assert out["data"]["error"] == P.NOT_MOUNTED

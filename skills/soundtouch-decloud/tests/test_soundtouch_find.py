@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 import soundtouch_find as F
+import soundtouch_onboard as O
 from soundtouch_core import (
     API_PORT,
     SSH_PORT,
@@ -21,11 +22,14 @@ from soundtouch_core import (
     ServiceUrls,
     TelnetReply,
     UrlField,
+    service_urls,
 )
 
 READY_SOURCES = {"TUNEIN": "READY", "LOCAL_INTERNET_RADIO": "READY", "RADIO_BROWSER": "READY"}
 OPEN_PORTS = {SSH_PORT: False, TELNET_PORT: True, API_PORT: True}
 CLOUD = {"bmxRegistryUrl": "https://x.bose.io/y"}
+SERVICE = "http://192.0.2.10:8000"
+MIGRATED = {field.value: value for field, value in service_urls(SERVICE).values.items()}
 
 
 def _sources(statuses: Mapping[str, str] | None = None) -> RadioSources:
@@ -50,7 +54,7 @@ def _state(*, ports: Mapping[int, bool] | None = None,
     return F.SpeakerState(
         ip="192.0.2.31", ports=OPEN_PORTS if ports is None else ports,
         info=F.DeviceInfo(name="Room1", device_id="AABBCC0000A1", account=account),
-        urls=_urls(cloud_leftovers or {}), cloud_leftovers=_urls(cloud_leftovers or {}),
+        urls=_urls(MIGRATED | dict(cloud_leftovers or {})), cloud_leftovers=_urls(cloud_leftovers or {}),
         registry=registry, sources=_sources(sources), preset_count=preset_count, clock=clock)
 
 
@@ -188,11 +192,10 @@ def test_the_registry_advice_says_the_speakers_must_restart() -> None:
     assert "restart every speaker" in F.describe_state(F.SpeakerVerdict.REGISTRY_FOREIGN)
 
 
-GETPDO_OURS = """CurrentSystemConfiguration {
-  bmxRegistryUrl {
-    text: "http://192.0.2.10:8000/bmx/registry/v1/services"
-  }
-}"""
+# A speaker migrated to SERVICE: all four fields, each on its own block as getpdo prints them.
+GETPDO_OURS = ("CurrentSystemConfiguration {\n"
+               + "".join(f'  {field} {{\n    text: "{value}"\n  }}\n' for field, value in MIGRATED.items())
+               + "}")
 
 
 def _registry_body(host: str) -> str:
@@ -435,3 +438,36 @@ def test_discovered_speakers_are_probed_once_each(
     assert [s["ip"] for s in out["data"]["speakers"]] == ["192.0.2.31", "192.0.2.32"]
     assert sorted(set(probed)) == ["192.0.2.31", "192.0.2.32"]
     assert len(probed) == 2 * len(F.PROBED_PORTS)
+
+
+# --- one rule for "the URLs are done", shared with onboard (R8-3) ------------------------------
+
+def _with_urls(values: Mapping[str, str], service: str | None = None) -> F.SpeakerState:
+    urls = _urls(values)
+    return dataclasses.replace(_state(), urls=urls, cloud_leftovers=urls.cloud_leftovers(),
+                               expected=None if service is None else service_urls(service))
+
+
+INJECTED = MIGRATED | {"margeServerUrl": MIGRATED["margeServerUrl"] + ";touch /tmp/remote_services"}
+MISSING_STATS = {k: v for k, v in MIGRATED.items() if k != "statsServerUrl"}
+
+
+@pytest.mark.parametrize("values", [INJECTED, MISSING_STATS], ids=["injected", "missing"])
+def test_a_half_finished_migration_is_not_ready_and_names_the_fix(values: dict[str, str]) -> None:
+    """Shell text left by enable-ssh, or a URL field the speaker does not carry: onboard calls
+    either not migrated, so find must not call it ready."""
+    state = _with_urls(values)
+    assert F.classify(state) == F.SpeakerVerdict.NEEDS_MIGRATION
+    assert "soundtouch_onboard.py migrate" in state.advice
+
+
+@pytest.mark.parametrize(("values", "service"), [
+    (MIGRATED, None), (MIGRATED, SERVICE), (MIGRATED, "http://192.0.2.20:8000"),
+    (INJECTED, None), (INJECTED, SERVICE), (MISSING_STATS, None), (MISSING_STATS, SERVICE),
+    (MIGRATED | CLOUD, None), ({}, None),
+])
+def test_find_and_onboard_agree_on_whether_the_urls_are_done(
+        values: dict[str, str], service: str | None) -> None:
+    state = _with_urls(values, service)
+    url_verdicts = {F.SpeakerVerdict.NEEDS_MIGRATION, F.SpeakerVerdict.OTHER_SERVICE}
+    assert (F.classify(state) in url_verdicts) == (not O.migration_verdict(_urls(values), service).ok)

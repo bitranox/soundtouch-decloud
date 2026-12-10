@@ -149,7 +149,7 @@ SSH_INJECT = ";touch /tmp/remote_services;/etc/init.d/sshd start"
 __all__ = [
     "UrlField", "RadioSource", "SourceStatus", "ContentItemType", "RegistryVerdict",
     "ClockVerdict", "StreamKind",
-    "ServiceUrls", "RadioSources", "TelnetReply", "RegistryCheck", "ClockState", "PresetItem",
+    "ServiceUrls", "MigrationVerdict", "RadioSources", "TelnetReply", "RegistryCheck", "ClockState", "PresetItem",
     "Presets", "PresetEntry", "RelativizeStep",
     "URL_FIELDS", "RADIO_SOURCES",
     "parse_urls", "parse_sources", "service_urls", "parse_service", "canonical_host",
@@ -208,6 +208,48 @@ class ServiceUrls:
 
     def to_json(self) -> dict[str, str]:
         return {field.value: value for field, value in self.values.items()}
+
+
+@dataclass(frozen=True)
+class MigrationVerdict:
+    """Is this speaker fully migrated, and if not, what is wrong with it?
+
+    The one rule for "the service URLs are done": onboard's migrate and state and find's verdict
+    all read it, so the scripts cannot disagree about a speaker. `expected` is what the service
+    address given asks for, None when none was given. Without it a speaker still pointing at an
+    OLD local service passes every other test: no cloud URL, no shell text, nothing missing.
+    """
+
+    urls: ServiceUrls
+    expected: ServiceUrls | None = None
+
+    def not_as_written(self) -> dict[str, dict[str, str]]:
+        """The fields that hold another value than `expected` names, as want and have."""
+        if self.expected is None:
+            return {}
+        return {field.value: {"want": want, "have": self.urls.get(field)}
+                for field, want in self.expected.values.items() if self.urls.get(field) != want}
+
+    def unfinished(self) -> bool:
+        """Not migrated whatever the service: a cloud URL, shell text left by the SSH injection, a
+        missing field, or nothing read at all (nothing read means nothing proven)."""
+        return (not self.urls or bool(self.urls.cloud_leftovers()) or bool(self.urls.injected())
+                or bool(self.urls.missing()))
+
+    @property
+    def ok(self) -> bool:
+        return not self.unfinished() and not self.not_as_written()
+
+    def to_json(self) -> dict[str, object]:
+        out: dict[str, object] = {
+            "urls": self.urls.to_json(),
+            "cloud_leftovers": self.urls.cloud_leftovers().to_json(),
+            "still_injected": self.urls.injected().to_json(),
+            "missing": [field.value for field in self.urls.missing()],
+        }
+        if self.expected is not None:
+            out["not_as_written"] = self.not_as_written()
+        return out | {"ok": self.ok}
 
 
 @dataclass(frozen=True)

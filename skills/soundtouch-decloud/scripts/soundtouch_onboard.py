@@ -25,7 +25,8 @@ from enum import StrEnum
 from typing import assert_never
 
 try:
-    from soundtouch_core import (API_PORT, SSH_PORT, RadioSources, ServiceUrls, SpeakerError,
+    from soundtouch_core import (API_PORT, SSH_PORT, MigrationVerdict, RadioSources,
+                                 ServiceUrls, SpeakerError,
                                  SpeakerLink, build_enable_ssh_commands, build_url_commands,
                                  emit_envelope,
                                  http_date_header, http_get, http_get_any_status, parse_presets,
@@ -33,7 +34,8 @@ try:
                                  service_urls, speaker_post, telnet_run)
 except ModuleNotFoundError:  # pragma: no cover - direct execution from another directory
     sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
-    from soundtouch_core import (API_PORT, SSH_PORT, RadioSources, ServiceUrls, SpeakerError,
+    from soundtouch_core import (API_PORT, SSH_PORT, MigrationVerdict, RadioSources,
+                                 ServiceUrls, SpeakerError,
                                  SpeakerLink, build_enable_ssh_commands, build_url_commands,
                                  emit_envelope,
                                  http_date_header, http_get, http_get_any_status, parse_presets,
@@ -125,44 +127,6 @@ class NowPlaying:
     @property
     def is_playing(self) -> bool:
         return self.play_status == PlayStatus.PLAY_STATE
-
-
-@dataclass(frozen=True)
-class MigrationVerdict:
-    """Is this speaker fully migrated, and if not, what is wrong with it?
-
-    `expected` is what the service address given asks for, None when none was given. Without it
-    a speaker still pointing at an OLD local service passes every other test: no cloud URL, no
-    shell text, nothing missing.
-    """
-
-    urls: ServiceUrls
-    expected: ServiceUrls | None = None
-
-    def not_as_written(self) -> dict[str, dict[str, str]]:
-        """The fields that hold another value than `expected` names, as want and have."""
-        if self.expected is None:
-            return {}
-        return {field.value: {"want": want, "have": self.urls.get(field)}
-                for field, want in self.expected.values.items() if self.urls.get(field) != want}
-
-    @property
-    def ok(self) -> bool:
-        """An empty read is not a pass: nothing read means nothing proven."""
-        return (bool(self.urls) and not self.urls.cloud_leftovers()
-                and not self.urls.injected() and not self.urls.missing()
-                and not self.not_as_written())
-
-    def to_json(self) -> dict[str, object]:
-        out: dict[str, object] = {
-            "urls": self.urls.to_json(),
-            "cloud_leftovers": self.urls.cloud_leftovers().to_json(),
-            "still_injected": self.urls.injected().to_json(),
-            "missing": [field.value for field in self.urls.missing()],
-        }
-        if self.expected is not None:
-            out["not_as_written"] = self.not_as_written()
-        return out | {"ok": self.ok}
 
 
 @dataclass(frozen=True)

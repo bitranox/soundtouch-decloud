@@ -84,7 +84,11 @@ any `;` in a value, which means an injection was never cleaned up, and so does a
 listed at all. `uv run scripts/soundtouch_onboard.py --ip <speaker-ip> state` does this read for
 you: it reports `cloud_leftovers`, `still_injected` and `missing` alongside the radio `sources`, and
 exits 0 only when all three are empty. Given `--service` as well, it also reports `not_as_written`
-and exits 0 only when every URL is the one that service asks for.
+and exits 0 only when every URL is the one that service asks for. `soundtouch_find.py` applies the
+same rule, so the two never disagree: such a speaker reads `needs-migration` there (with the
+`still_injected` and `missing` fields when they are not empty), and with `--service` one whose URLs
+name another address reads `other-service`, its `other_service` field being onboard's
+`not_as_written`.
 
 ## Reboot, then wait
 

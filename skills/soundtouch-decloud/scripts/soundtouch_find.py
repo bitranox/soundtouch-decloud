@@ -27,8 +27,8 @@ from enum import StrEnum
 
 try:
     from soundtouch_core import (API_PORT, SSH_PORT, TELNET_PORT, ClockState, ClockVerdict,
-                                 RadioSource, RadioSources, RegistryCheck, RegistryVerdict,
-                                 ServiceUrls, SpeakerLink, emit_envelope,
+                                 MigrationVerdict, RadioSource, RadioSources, RegistryCheck,
+                                 RegistryVerdict, ServiceUrls, SpeakerLink, emit_envelope,
                                  SpeakerError, UrlField, clock_state, http_date_header, http_get,
                                  parse_presets, parse_service, parse_sources, parse_urls,
                                  port_open, json_list, json_object, registry_verdict,
@@ -36,8 +36,8 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - direct execution from another directory
     sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
     from soundtouch_core import (API_PORT, SSH_PORT, TELNET_PORT, ClockState, ClockVerdict,
-                                 RadioSource, RadioSources, RegistryCheck, RegistryVerdict,
-                                 ServiceUrls, SpeakerLink, emit_envelope,
+                                 MigrationVerdict, RadioSource, RadioSources, RegistryCheck,
+                                 RegistryVerdict, ServiceUrls, SpeakerLink, emit_envelope,
                                  SpeakerError, UrlField, clock_state, http_date_header, http_get,
                                  parse_presets, parse_service, parse_sources, parse_urls,
                                  port_open, json_list, json_object, registry_verdict,
@@ -109,12 +109,16 @@ class SpeakerState:
     clock: ClockState | None = None
     expected: ServiceUrls | None = None
 
+    def migration(self) -> MigrationVerdict | None:
+        """onboard's own verdict on the URLs read, so the two scripts cannot disagree; None when
+        they were not read."""
+        return None if self.urls is None else MigrationVerdict(self.urls, self.expected)
+
     def other_service(self) -> dict[str, dict[str, str]]:
-        """The URLs that name another address than the service given, as want and have."""
-        if self.expected is None or self.urls is None:
-            return {}
-        return {field.value: {"want": want, "have": self.urls.get(field)}
-                for field, want in self.expected.values.items() if self.urls.get(field) != want}
+        """The URLs that name another address than the service given, as want and have: onboard's
+        not_as_written under find's name."""
+        migration = self.migration()
+        return {} if migration is None else migration.not_as_written()
 
     def not_read(self) -> list[str]:
         """Each part of the speaker that was asked for and could not be read."""
@@ -168,7 +172,13 @@ class SpeakerState:
 
     def _telnet_json(self) -> dict[str, object]:
         if self.urls is not None and self.cloud_leftovers is not None:
-            return {"urls": self.urls.to_json(), "cloud_leftovers": self.cloud_leftovers.to_json()}
+            out: dict[str, object] = {"urls": self.urls.to_json(),
+                                      "cloud_leftovers": self.cloud_leftovers.to_json()}
+            if self.urls.injected():
+                out["still_injected"] = self.urls.injected().to_json()
+            if self.urls.missing():
+                out["missing"] = [field.value for field in self.urls.missing()]
+            return out
         if self.telnet_error is not None:
             return {"telnet_error": self.telnet_error}
         return {}
@@ -206,7 +216,10 @@ def classify(state: SpeakerState) -> SpeakerVerdict:
     """One word for what to do about this speaker next."""
     if not state.ports.get(API_PORT):
         return SpeakerVerdict.NOT_ANSWERING
-    if state.cloud_leftovers:
+    # The same rule onboard's migrate and state apply: a cloud URL, shell text left by the SSH
+    # injection or a missing field is not migrated, whatever the service.
+    migration = state.migration()
+    if state.cloud_leftovers or (migration is not None and migration.unfinished()):
         return SpeakerVerdict.NEEDS_MIGRATION
     if state.other_service():
         return SpeakerVerdict.OTHER_SERVICE
@@ -241,8 +254,10 @@ _ADVICE: Mapping[SpeakerVerdict, str] = {
         "again. If it still does not answer, check it is on the same network as "
         "the service and not on a guest network."),
     SpeakerVerdict.NEEDS_MIGRATION: (
-        "This speaker is still trying to reach the Bose cloud, which no longer "
-        "exists. It needs its service addresses rewritten."),
+        "This speaker's service addresses are not rewritten yet: one still points "
+        "at the Bose cloud, which no longer exists, still carries the text that "
+        "opened SSH, or is missing. Rewrite them (soundtouch_onboard.py migrate), "
+        "then restart it."),
     SpeakerVerdict.OTHER_SERVICE: (
         "This speaker is set up for a different service address than the one "
         "given here - an old one, usually - so it stops playing as soon as it "

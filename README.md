@@ -170,19 +170,17 @@ being short.
 ## Run the tests
 
 The scripts are standard library only, by design, so that they run on a stranger's machine with
-nothing installed. The only test dependency is pytest:
+nothing installed. The only test dependency is pytest, which `uv` fetches for the run:
 
 ```bash
-python -m pip install pytest
-python -m pytest -q
+uv run --with pytest python -m pytest -q
 ```
 
 The scripts and their tests are typed to pyright's strict mode. `pyrightconfig.json` at the root
 names what it checks, so the command takes no paths:
 
 ```bash
-python -m pip install pyright
-pyright
+uv run --with pytest --with pyright pyright
 ```
 
 `scripts/check_repo.py` checks the repo's own conventions: the manifests agree with the directory

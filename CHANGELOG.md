@@ -7,6 +7,37 @@ This repo is the skill's only home, so this file is the only version history it 
 
 ## [Unreleased]
 
+## [1.12.1] 2026-12-10
+
+### Fixed
+
+- **A malformed URL no longer ends a whole `soundtouch_find.py` survey.** A registry URL on one
+  speaker, or a `baseUrl` in the registry it reads, with a bad IPv6 literal or a port that is not
+  a number used to stop the survey with a traceback. The speaker now reads `unreadable` (a
+  registry URL that cannot be fetched) or `registry-foreign` ("the registry names an address that
+  is not a valid URL"), and every other speaker is still reported. In every script, an address
+  urllib cannot parse is now an error envelope, not a traceback.
+- **`find` with no speaker found yet says so.** An empty device list, or devices without an
+  address, used to be told "At least one speaker did not answer". It now has its own next step:
+  how the service finds speakers, adding them by IP on Docker Desktop, or checking one with
+  `--ip`. The exit code stays 1.
+- **`--help` covers every subcommand.** `find --service` and `--ip`, `health --service`,
+  `presets restore --service` (checked on every restore, written only with `--absolute`),
+  `onboard state` and `--ip`, and `presets backup`, `check`, `restore` and `relativize` now have
+  help lines that match what the code does.
+
+### Changed
+
+- **References and README:**
+  - troubleshooting.md: `other-service` compares the text of `--service`, so spell it the way
+    the speakers were migrated; `find --ip` without `--service` judges no URLs.
+  - presets.md: `relativize` rewrites every host-bound button at once, then one is proven with
+    `play`; the way back from its backup is `harvest`, then `restore`.
+  - service-setup.md: the DHCP probe's answer is in `verdict`, `advice` is a sentence, and
+    `unanswered` is named.
+  - README: the full `validate` verdict list, six scripts, and the tests run through
+    `uv run --with pytest`.
+
 ## [1.12.0] 2026-12-10
 
 ### Changed

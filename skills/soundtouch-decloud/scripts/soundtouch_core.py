@@ -1236,12 +1236,16 @@ class DateHeader(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class SpeakerLink:
-    """Every call a script makes to a speaker or a service, as one value a caller hands in.
+    """The calls find, onboard and presets make to a speaker or a service, as one value a caller
+    hands in.
 
-    Each script's `run` takes one, the shape soundtouch_dhcp.run has for its socket and commands,
-    so a test can put a fake behind any single call and keep the real ones for the rest (a
-    loopback server on the diagnostic port behind the real `telnet_run`, say). `main` passes none,
-    and the script then builds one from its own module names when it runs.
+    The `run` of those three scripts takes one, so a test can put a fake behind any single call
+    and keep the real ones for the rest (a loopback server on the diagnostic port behind the real
+    `telnet_run`, say). `main` passes none, and the script then builds one from its own module
+    names when it runs, each field holding the function its name says: `get` raises on an error
+    status, `get_any_status` returns the body whatever the status. A script that has no use for
+    a call fills it with a function that refuses (find's `post`). soundtouch_service has no
+    `run` and calls `http_get` directly; soundtouch_dhcp's `run` takes its own transport.
     """
 
     get: HttpGet

@@ -43,7 +43,7 @@ try:
     from soundtouch_core import (API_PORT, PLAYBACK_PATH, ContentItemType, PresetEntry,
                                  RadioSource, SpeakerError, SpeakerLink, StreamKind,
                                  classify_stream, emit_envelope, harvest_presets,
-                                 http_date_header, http_get, open_http, read_capped,
+                                 http_date_header, http_get, http_get_any_status, open_http, read_capped,
                                  orion_location, parse_presets, port_open, speaker_post,
                                  telnet_run,
                                  parse_sources, playlist_targets, relative_orion_location,
@@ -54,7 +54,7 @@ except ModuleNotFoundError:  # pragma: no cover - direct execution from another 
     from soundtouch_core import (API_PORT, PLAYBACK_PATH, ContentItemType, PresetEntry,
                                  RadioSource, SpeakerError, SpeakerLink, StreamKind,
                                  classify_stream, emit_envelope, harvest_presets,
-                                 http_date_header, http_get, open_http, read_capped,
+                                 http_date_header, http_get, http_get_any_status, open_http, read_capped,
                                  orion_location, parse_presets, port_open, speaker_post,
                                  telnet_run,
                                  parse_sources, playlist_targets, relative_orion_location,
@@ -292,7 +292,7 @@ def load_partial_template(path: str) -> list[TemplateRow]:
 
 def _link() -> SpeakerLink:
     """The real calls, looked up by module name when a command runs."""
-    return SpeakerLink(get=http_get, get_any_status=http_get, post=_post_to_speaker,
+    return SpeakerLink(get=http_get, get_any_status=http_get_any_status, post=_post_to_speaker,
                        telnet=telnet_run, port_open=port_open, date_header=http_date_header)
 
 

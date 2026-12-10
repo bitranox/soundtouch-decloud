@@ -31,7 +31,7 @@ try:
     from soundtouch_core import (API_PORT, SSH_PORT, TELNET_PORT, ClockState, ClockVerdict,
                                  MigrationVerdict, RadioSource, RadioSources, RegistryCheck,
                                  RegistryVerdict, ServiceUrls, SpeakerLink, emit_envelope,
-                                 SpeakerError, UrlField, clock_state, http_date_header, http_get,
+                                 SpeakerError, UrlField, clock_state, http_date_header, http_get, http_get_any_status,
                                  parse_presets, parse_service, parse_speaker_ip, parse_sources, parse_urls,
                                  port_open, json_list, json_object, registry_verdict,
                                  service_urls, telnet_run)
@@ -40,7 +40,7 @@ except ModuleNotFoundError:  # pragma: no cover - direct execution from another 
     from soundtouch_core import (API_PORT, SSH_PORT, TELNET_PORT, ClockState, ClockVerdict,
                                  MigrationVerdict, RadioSource, RadioSources, RegistryCheck,
                                  RegistryVerdict, ServiceUrls, SpeakerLink, emit_envelope,
-                                 SpeakerError, UrlField, clock_state, http_date_header, http_get,
+                                 SpeakerError, UrlField, clock_state, http_date_header, http_get, http_get_any_status,
                                  parse_presets, parse_service, parse_speaker_ip, parse_sources, parse_urls,
                                  port_open, json_list, json_object, registry_verdict,
                                  service_urls, telnet_run)
@@ -372,7 +372,7 @@ def parse_info(raw: str) -> DeviceInfo:
 
 def _link() -> SpeakerLink:
     """The real calls, looked up by module name when a command runs."""
-    return SpeakerLink(get=http_get, get_any_status=http_get, post=_no_post, telnet=telnet_run,
+    return SpeakerLink(get=http_get, get_any_status=http_get_any_status, post=_no_post, telnet=telnet_run,
                        port_open=port_open, date_header=http_date_header)
 
 

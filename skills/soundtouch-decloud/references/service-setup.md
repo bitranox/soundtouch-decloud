@@ -49,13 +49,15 @@ runs as you, before `sudo`, so root needs no `uv`.
 
 `--dev` is that machine's network interface (`ip addr` lists them; on a Proxmox host it is the
 bridge, such as `vmbr0`). It asks the DHCP server about the two addresses next to the one you
-want, as a new client would, and never completes a lease. `outside` (exit 0) means the address is
-outside the range and nothing answers on it. Exit 1 means pick another, and the envelope's
-`advice` says why: `inside` (the router can hand it out), `in-use` (something answers on it, which
-is expected when the service machine already holds it), or `other-subnet` (it is not on the
-network the router serves at all, named in the envelope's `network`). `no-answer` (exit 2) means
-no DHCP server replied on that interface, or it replied for only one of the two neighbours (each
-DISCOVER is sent up to three times first): run it again. Before saying `outside` it needs proof
+want, as a new client would, and never completes a lease. The envelope's `verdict` holds one
+word, and its `advice` says in a sentence what that word means for this address and what to do.
+`outside` (exit 0) means the address is outside the range and nothing answers on it. Exit 1 means
+pick another: `inside` (the router can hand it out), `in-use` (something answers on it, which is
+expected when the service machine already holds it), or `other-subnet` (it is not on the network
+the router serves at all, named in the envelope's `network`). `no-answer` (exit 2) means no DHCP
+server replied on that interface, or it replied for only one of the two neighbours (each DISCOVER
+is sent up to three times first; `unanswered` lists the neighbours that got no offer): run it
+again. Before saying `outside` it needs proof
 that the server hands out the address a client asks for: as two new clients it asks for two
 addresses near the ones it was offered that nobody holds yet, and both must come back (the
 envelope's `control` shows what was asked and offered). `cannot-tell` (exit 2) means they did not:

@@ -248,7 +248,9 @@ The precondition above reads `margeAccountUUID` from `/info`, and on some firmwa
 EMPTY on a speaker that is properly paired. Measured on the Wireless Link Adapter on 20.0.6: the
 field reads empty while the speaker is fetching `/streaming/account/<id>/full` from the service
 with `User-Agent: Bose_Lisa/20.0.6`. The refusal is then a false negative, and it blocks the one
-device class that most needs looking at.
+device class that most needs looking at. That adapter was paired through the telnet fallback; after
+a later `pair-account` that went through `/setMargeAccount` over HTTP (AfterTouch v0.141.0 or
+later, see migration.md), its `/info` named the account, which is all the precondition reads.
 
 Confirm the pairing from the SERVICE rather than from `/info`, which is the side that cannot lie
 about it - with `RECORD_INTERACTIONS` on, look for that speaker's own requests under the data

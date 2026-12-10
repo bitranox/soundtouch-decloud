@@ -127,9 +127,13 @@ uv run scripts/soundtouch_find.py --ip <speaker-ip>
 
 A `needs-account` verdict means `/info` was read, its `margeAccountUUID` is empty, AND
 `LOCAL_INTERNET_RADIO` is not READY. Some firmware reports the field empty while paired (the
-Wireless Link Adapter on 20.0.6, see `access-and-rooting.md`), and the service then files the
-speaker under the account `default` as well (upstream issue 780), so neither says it is bound. Its
-radio does: by the rule above, a speaker without an account never mounts its radio sources. So when
+Wireless Link Adapter on 20.0.6, see `access-and-rooting.md`), and a service before v0.141.0 then
+files the speaker under the account `default` as well (upstream issue 780), so neither says it is
+bound. On v0.141.0 or later, run `pair-account` (below) again for such a speaker: the service files
+it under the account, with its live presets stored first, before the speaker is told. Measured on
+one such adapter, the pairing then went through `/setMargeAccount` over HTTP and its `/info`
+named the account from then on. Its
+radio says it is bound either way: by the rule above, a speaker without an account never mounts its radio sources. So when
 `LOCAL_INTERNET_RADIO` reads READY, `soundtouch_find.py` takes that as the binding, goes on to the
 later checks, and says so in the speaker's `account_inferred` field rather than calling it
 `needs-account`. Opening SSH on such a speaker still needs onboard's `--assume-paired`
@@ -154,9 +158,10 @@ serial number of each board). Two of them need care:
 
 - `product_code` does not tell the models apart: it reads `SoundTouch` for a SoundTouch 20 and for
   the Wireless Link Adapter alike. Take the model from the speaker's own `/info` `<type>`.
-- `account_id` reads `default` for a device the service has not bound to an account. The
-  Wireless Link Adapter on firmware 20 stays at `default` while its radio sources read READY
-  (upstream issue #780), the same speaker whose `/info` names no account (see above).
+- `account_id` reads `default` for a device the service has not bound to an account. On a service
+  before v0.141.0, the Wireless Link Adapter on firmware 20 stays at `default` while its radio
+  sources read READY (upstream issue #780), the same speaker whose `/info` names no account (see
+  above). On v0.141.0 or later, `pair-account` moves it under the account.
 
 The service also has a Management API under `/api/mgmt/`, for linking Spotify and Amazon accounts
 and for local accounts. It sits behind HTTP Basic Auth with `MGMT_USERNAME` and `MGMT_PASSWORD`

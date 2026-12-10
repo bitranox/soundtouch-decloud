@@ -64,6 +64,20 @@ def test_parse_urls_ignores_a_field_with_no_value():
     assert "margeServerUrl" not in C.parse_urls("margeServerUrl {\n}\n->")
 
 
+def test_parse_urls_reads_a_field_only_where_getpdo_opens_its_block():
+    """A line naming a field without the `{` that opens its block (an echo, a note) is not one."""
+    raw = 'set margeServerUrl next\n  text: "http://198.51.100.9"\n->'
+    assert "margeServerUrl" not in C.parse_urls(raw)
+
+
+def test_parse_urls_takes_the_first_text_line_within_three_lines():
+    raw = ('margeServerUrl {\n  kind: 1\n  text: "http://192.0.2.10:8000"\n  text: "x"\n}\n'
+           'statsServerUrl {\n  a\n  b\n  c\n  text: "too far"\n}')
+    urls = C.parse_urls(raw)
+    assert urls.get(UrlField.MARGE) == "http://192.0.2.10:8000"
+    assert "statsServerUrl" not in urls
+
+
 def test_parse_urls_of_empty_input_is_empty():
     assert not C.parse_urls("")
 

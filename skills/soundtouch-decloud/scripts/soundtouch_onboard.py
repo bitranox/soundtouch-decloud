@@ -25,13 +25,13 @@ from typing import assert_never
 try:
     from soundtouch_core import (API_PORT, SSH_PORT, RadioSources, ServiceUrls, SpeakerError,
                                  build_enable_ssh_commands, build_url_commands, http_get,
-                                 http_get_any_status, parse_service,
+                                 http_get_any_status, parse_presets, parse_service,
                                  parse_sources, parse_urls, port_open, service_urls, telnet_run)
 except ModuleNotFoundError:  # pragma: no cover - direct execution from another directory
     sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
     from soundtouch_core import (API_PORT, SSH_PORT, RadioSources, ServiceUrls, SpeakerError,
                                  build_enable_ssh_commands, build_url_commands, http_get,
-                                 http_get_any_status, parse_service,
+                                 http_get_any_status, parse_presets, parse_service,
                                  parse_sources, parse_urls, port_open, service_urls, telnet_run)
 
 __all__ = ["Command", "MigrationVerdict", "NowPlaying", "build_parser", "migration_verdict",
@@ -335,8 +335,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_play = sub.add_parser("play", help="play a preset and prove it really played")
     p_play.add_argument("--preset", type=int, default=1)
     p_play.add_argument("--expect", required=True,
-                        help="station name that must appear. Required: without it an "
-                             "already-playing speaker passes trivially and proves nothing")
+                        help="station name that must appear (case-insensitive substring of "
+                             "itemName). Required: without it an already-playing speaker passes "
+                             "trivially. A station already playing before the press counts only "
+                             "if the button stores exactly that name")
     p_play.add_argument("--wait", type=float, default=60.0)
     p_play.add_argument("--confirm", action="store_true",
                         help="required: this starts audio on the speaker, at its current volume")
@@ -504,30 +506,82 @@ def _cmd_play(opts: Options) -> int:
     if _read_now_playing(opts.ip).is_stuck_in_setup:
         return _emit_stuck(opts, PlayWatch(states=(), item="-", stuck=True))
     _wake(opts.ip)
+    # Read after the wake and right before the press: a station already playing then is what the
+    # speaker did before the button, so finding it again afterwards proves nothing by itself.
+    before = _read_now_playing(opts.ip)
+    proof = PlayProof(before=before, preset_name=_preset_name(opts.ip, opts.preset),
+                      expect=opts.expect)
     _key(opts.ip, preset_key(opts.preset))
-    watch = _watch_play(opts)
+    watch = _watch_play(opts, proof)
     if watch.stuck:
         return _emit_stuck(opts, watch)
-    ok = (bool(watch.states) and watch.states[-1].endswith(PlayStatus.PLAY_STATE)
-          and opts.expect.lower() in watch.item.lower())
-    return _emit(command, ok, {"preset": opts.preset, "expect": opts.expect,
-                               "itemName": watch.item, "states": list(watch.states)})
+    return _emit(command, watch.proof is not None,
+                 {"preset": opts.preset, "expect": opts.expect, "before": proof.step(before),
+                  "preset_name": proof.preset_name, "itemName": watch.item,
+                  "states": list(watch.states), "proof": watch.proof})
 
 
 @dataclass(frozen=True)
 class PlayWatch:
-    """What the speaker reported after the preset press, in order of first appearance."""
+    """What the speaker reported after the preset press, in order of first appearance.
+
+    `proof` names why the press counts as having played the station ("changed" or
+    "preset-name"), None when it does not.
+    """
 
     states: tuple[str, ...]
     item: str
     stuck: bool
+    proof: str | None = None
 
 
-def _watch_play(opts: Options) -> PlayWatch:
-    """Poll /now_playing until the expected station plays, the speaker shows it is stuck in setup,
-    or the wait runs out."""
+@dataclass(frozen=True)
+class PlayProof:
+    """What a reading after the press must show to prove the PRESS played the expected station.
+
+    Playing, and naming --expect (case-insensitive substring), and caused by the press: either the
+    speaker showed something other than `before` at some point after the press, or the station
+    playing is exactly the name the pressed button stores (pressing the button of the station that
+    already plays changes nothing on screen). The same station still playing from before the press
+    is not proof: the press may have reached nothing.
+    """
+
+    before: NowPlaying
+    preset_name: str
+    expect: str
+
+    @staticmethod
+    def step(reading: NowPlaying) -> str:
+        return f"{reading.item_name}/{reading.play_status}"
+
+    def differs(self, reading: NowPlaying) -> bool:
+        return self.step(reading) != self.step(self.before)
+
+    def judge(self, reading: NowPlaying, *, changed: bool) -> str | None:
+        if not reading.is_playing or self.expect.lower() not in reading.item_name.lower():
+            return None
+        if changed:
+            return "changed"
+        if self.preset_name and reading.item_name == self.preset_name:
+            return "preset-name"
+        return None
+
+
+def _preset_name(ip: str, preset: int) -> str:
+    """The itemName the button stores, "" when it cannot be read or the slot carries none."""
+    try:
+        item = parse_presets(http_get(f"http://{ip}:{API_PORT}/presets")).items.get(preset)
+    except SpeakerError:
+        return ""
+    return item.name if item is not None else ""
+
+
+def _watch_play(opts: Options, proof: PlayProof) -> PlayWatch:
+    """Poll /now_playing until the press is proven to play the expected station, the speaker shows
+    it is stuck in setup, or the wait runs out."""
     states: list[str] = []
     item = "-"
+    changed = False
     deadline = time.monotonic() + opts.wait
     while time.monotonic() < deadline:
         try:
@@ -538,11 +592,13 @@ def _watch_play(opts: Options) -> PlayWatch:
         if reading.is_stuck_in_setup:
             return PlayWatch(tuple(states), item, stuck=True)
         item = reading.item_name
-        step = f"{item}/{reading.play_status}"
+        step = proof.step(reading)
         if not states or states[-1] != step:
             states.append(step)
-        if reading.is_playing and opts.expect.lower() in item.lower():
-            break
+        changed = changed or proof.differs(reading)
+        verdict = proof.judge(reading, changed=changed)
+        if verdict is not None:
+            return PlayWatch(tuple(states), item, stuck=False, proof=verdict)
         time.sleep(2)
     return PlayWatch(tuple(states), item, stuck=False)
 

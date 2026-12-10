@@ -435,4 +435,8 @@ Counting presets proves they were written, not that they play.
 
 When checking that a second preset played, require the station NAME to change. Waiting only for the
 playing state passes instantly when the speaker is already playing the previous preset, which proves
-nothing at all.
+nothing at all. Onboard's `play` command applies this rule itself: it reads `/now_playing` right
+before the press (`before` in its output) and passes only when, after the press, the station named
+by `--expect` plays AND either the speaker showed something other than `before` (`proof: changed`)
+or the playing station is exactly the name the pressed button stores (`proof: preset-name`). The
+expected station still playing from before the press is not proof.

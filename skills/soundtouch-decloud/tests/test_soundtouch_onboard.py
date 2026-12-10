@@ -464,3 +464,62 @@ def test_play_matches_a_station_name_holding_an_ampersand(
     rc = O.main(["--ip", "192.0.2.31", "play", "--preset", "2", "--expect", "Rock & Roll",
                  "--confirm", "--wait", "5"])
     assert rc == 0, capsys.readouterr().out
+
+
+# --- play proves the PRESS, not whatever was already playing ----------------------------------
+
+
+def _ignore_keys(monkeypatch: pytest.MonkeyPatch, box: FakeBox) -> None:
+    """A press that reaches nothing: the key is recorded, the speaker plays on unchanged."""
+    def key(_ip: str, name: str) -> None:
+        box.keys.append(name)
+    monkeypatch.setattr(O, "_key", key)
+
+
+def test_a_station_already_playing_before_the_press_is_no_proof(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    box = FakeBox(source="LOCAL_INTERNET_RADIO")
+    box.station = "Example Radio"
+    _box(monkeypatch, box)
+    _ignore_keys(monkeypatch, box)
+    rc = O.main(["--ip", "192.0.2.31", "play", "--preset", "2", "--expect", "Example Radio",
+                 "--confirm", "--wait", "0.3"])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 1 and out["ok"] is False
+    assert out["data"]["before"] == "Example Radio/PLAY_STATE"
+
+
+def test_the_preset_already_playing_counts_when_the_button_holds_exactly_it(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Pressing the button of the station that plays changes nothing on screen; the stored preset
+    naming exactly that station is what proves the button holds it."""
+    box = FakeBox(source="LOCAL_INTERNET_RADIO")
+    box.station = "Example Radio"
+    _box(monkeypatch, box)
+    _ignore_keys(monkeypatch, box)
+    real_get = box.get
+
+    def get(url: str, timeout: float = 8.0) -> str:
+        if url.endswith("/presets"):
+            return ('<presets><preset id="2"><ContentItem source="LOCAL_INTERNET_RADIO" '
+                    'type="stationurl" location="/station?data=x"><itemName>Example Radio'
+                    "</itemName></ContentItem></preset></presets>")
+        return real_get(url, timeout)
+    monkeypatch.setattr(O, "http_get", get)
+    rc = O.main(["--ip", "192.0.2.31", "play", "--preset", "2", "--expect", "Example Radio",
+                 "--confirm", "--wait", "5"])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0, out
+    assert out["data"]["proof"] == "preset-name"
+
+
+def test_a_press_that_changes_the_station_is_proof(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    box = FakeBox(source="LOCAL_INTERNET_RADIO")
+    box.station = "Other Radio"
+    _box(monkeypatch, box)
+    rc = O.main(["--ip", "192.0.2.31", "play", "--preset", "2", "--expect", "Example Radio",
+                 "--confirm", "--wait", "5"])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0, out
+    assert out["data"]["proof"] == "changed"

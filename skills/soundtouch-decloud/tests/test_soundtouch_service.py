@@ -280,21 +280,25 @@ def _service_on(port: int, *, after: float, status: int = 200) -> Generator[type
     """The service's HTTP edge on `port`, listening only `after` seconds from now."""
     handler = type("Handler", (_Service,), {"status": status, "requests": []})
     servers: list[ThreadingHTTPServer] = []
+    listening = threading.Event()
 
     def start() -> None:
         time.sleep(after)
         server = ThreadingHTTPServer(("127.0.0.1", port), handler)
         servers.append(server)
+        listening.set()
         server.serve_forever(poll_interval=0.05)
     thread = threading.Thread(target=start, daemon=True)
     thread.start()
     try:
         yield handler
     finally:
-        thread.join(after + 1)
+        # Wait for the server to exist before stopping it, so none starts after the test ended.
+        assert listening.wait(after + 5), "the test service never started"
         for server in servers:
             server.shutdown()
             server.server_close()
+        thread.join(5)
 
 
 def test_health_waits_while_a_starting_service_refuses_the_connection(

@@ -152,7 +152,10 @@ themselves look correctly migrated. After any such copy, and after every address
 uv run scripts/soundtouch_service.py health --service http://192.0.2.10:8000
 ```
 
-It exits 1 and names `settings.json` when the registry advertises another address. Give it the
+Run right after `docker compose up` or a restart, it keeps asking for up to 30 seconds while the
+connection is refused (the service is still starting; `--wait` changes the time, `--wait 0` asks
+once); any other failure is answered at once. It exits 1 and names `settings.json` when the
+registry advertises another address. Give it the
 address the SPEAKERS use: run with `127.0.0.1` or `localhost` it reports the registry as `unjudged`
 and still exits 0, because a loopback address says nothing about which host the speakers should be
 sent to. After

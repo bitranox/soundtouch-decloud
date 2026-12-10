@@ -11,7 +11,9 @@
     uv run scripts/soundtouch_service.py health --service http://192.0.2.10:8000
 
 `health` also reads the BMX registry the speakers are sent to and says no when it names another
-address. Every subcommand prints a JSON envelope: exit 0 yes, 1 no, 2 error.
+address. While the connection is refused, as it is for a service still starting, it asks again
+for up to --wait seconds (30 by default). Every subcommand prints a JSON envelope: exit 0 yes, 1
+no, 2 error.
 """
 
 from __future__ import annotations
@@ -23,6 +25,8 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+import urllib.error
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -350,6 +354,10 @@ def build_parser() -> argparse.ArgumentParser:
                           help="AfterTouch base URL, http(s)://host[:port] and nothing else (else "
                                "exit 2); give the address the speakers use, since a loopback one "
                                "leaves the registry unjudged")
+    p_health.add_argument("--wait", type=_seconds, default=HEALTH_WAIT_S,
+                          help="seconds to keep asking while the connection is refused, as it is "
+                               "while the service is still starting after `docker compose up` or "
+                               "a restart; any other failure is answered at once (0: ask once)")
     p_hint = sub.add_parser(Command.INSTALL_HINT.value, help="how to install Docker on one platform")
     p_hint.add_argument("system")
     return parser
@@ -405,13 +413,58 @@ def _render(args: argparse.Namespace) -> int:
     return _emit(Command.RENDER, True, data)
 
 
+# A container that was just started or restarted refuses connections until the service listens,
+# which takes a few seconds; 30 s covers a cold start with margin and is a flag, not a constant.
+HEALTH_WAIT_S = 30.0
+_REFUSED_RETRY_S = 0.5
+
+
+def _seconds(text: str) -> float:
+    """--wait: a finite number of seconds, 0 or more."""
+    try:
+        value = float(text)
+    except ValueError:
+        value = -1.0
+    if not 0.0 <= value <= 3600.0:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number of seconds from 0 to 3600")
+    return value
+
+
+def _refused(exc: SpeakerError) -> bool:
+    """Was the connection refused, the one failure a service that is still starting gives?"""
+    cause = exc.__cause__
+    if isinstance(cause, urllib.error.URLError):
+        cause = cause.reason
+    return isinstance(cause, ConnectionRefusedError)
+
+
+def _get_while_refused(url: str, wait: float) -> str:
+    """GET url, asking again while the connection is refused, for up to `wait` seconds.
+
+    Any other failure (a timeout, an error status, a reply that is not HTTP) is raised at once: the
+    service answered, or the address leads nowhere, and asking again would only delay the verdict.
+    """
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            return http_get(url)
+        except SpeakerError as exc:
+            if not _refused(exc):
+                raise
+            if time.monotonic() >= deadline:
+                if wait <= 0:
+                    raise
+                raise SpeakerError(f"{exc} (still refused after {wait:g} s)") from exc
+        time.sleep(_REFUSED_RETRY_S)
+
+
 def _health(args: argparse.Namespace) -> int:
     try:
         service = parse_service(args.service)
     except ValueError as exc:
         return _emit(Command.HEALTH, False, {"error": f"--service: {exc}"}, code=2)
     try:
-        body = http_get(f"{service.rstrip('/')}/api/setup/devices")
+        body = _get_while_refused(f"{service.rstrip('/')}/api/setup/devices", args.wait)
     except SpeakerError as exc:
         return _emit(Command.HEALTH, False, {"error": str(exc)}, code=2)
     try:

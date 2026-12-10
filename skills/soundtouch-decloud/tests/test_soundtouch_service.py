@@ -4,7 +4,12 @@ The compose rules are the ones that silently produce a service which starts, ans
 discovers nothing, so they are asserted rather than trusted.
 """
 import json
-from collections.abc import Callable
+import socket
+import threading
+import time
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -226,3 +231,106 @@ def test_check_docker_is_a_no_when_the_daemon_does_not_answer(
     assert (rc, body["ok"], body["data"]["compose"], body["data"]["daemon"]) == (1, False, True, False)
     assert info[1].strip() in body["data"]["daemon_error"]
     assert hint in body["data"]["next"]
+
+
+# --- health waits out a service that is still starting (R3-10) ---------------------------------
+
+_DEVICES = json.dumps([{"name": "Room1"}]).encode()
+_REGISTRY = json.dumps({"bmx_services": [
+    {"id": {"name": "TUNEIN"}, "baseUrl": "http://192.0.2.10:8000/bmx/tunein"},
+    {"id": {"name": "LOCAL_INTERNET_RADIO"},
+     "baseUrl": "http://192.0.2.10:8000/core02/svc-bmx-adapter-orion/prod/orion"}]}).encode()
+
+
+def _free_port() -> int:
+    """A loopback port nothing listens on: a connect to it is refused."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+class _Service(BaseHTTPRequestHandler):
+    status = 200
+    requests: list[str] = []
+
+    def do_GET(self) -> None:
+        type(self).requests.append(self.path)
+        body = _DEVICES if self.path.endswith("/api/setup/devices") else _REGISTRY
+        self.send_response(self.status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        """Keep the test output quiet."""
+
+
+@contextmanager
+def _service_on(port: int, *, after: float, status: int = 200) -> Generator[type[_Service]]:
+    """The service's HTTP edge on `port`, listening only `after` seconds from now."""
+    handler = type("Handler", (_Service,), {"status": status, "requests": []})
+    servers: list[ThreadingHTTPServer] = []
+
+    def start() -> None:
+        time.sleep(after)
+        server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+        servers.append(server)
+        server.serve_forever(poll_interval=0.05)
+    thread = threading.Thread(target=start, daemon=True)
+    thread.start()
+    try:
+        yield handler
+    finally:
+        thread.join(after + 1)
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+
+
+def test_health_waits_while_a_starting_service_refuses_the_connection(
+        capsys: pytest.CaptureFixture[str]) -> None:
+    """Run right after `docker compose up`, the port refuses until the service listens."""
+    port = _free_port()
+    with _service_on(port, after=1.0):
+        rc = S.main(["health", "--service", f"http://127.0.0.1:{port}"])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0, out
+
+
+def test_health_gives_up_on_a_refused_connection_after_its_wait(
+        capsys: pytest.CaptureFixture[str]) -> None:
+    port = _free_port()
+    started = time.monotonic()
+    rc = S.main(["health", "--service", f"http://127.0.0.1:{port}", "--wait", "1"])
+    elapsed = time.monotonic() - started
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and "refused" in out["data"]["error"] and "1 s" in out["data"]["error"]
+    assert 1.0 <= elapsed < 4.0
+
+
+def test_health_asks_once_with_no_wait(capsys: pytest.CaptureFixture[str]) -> None:
+    port = _free_port()
+    started = time.monotonic()
+    rc = S.main(["health", "--service", f"http://127.0.0.1:{port}", "--wait", "0"])
+    assert rc == 2 and time.monotonic() - started < 1.0
+    assert "refused" in json.loads(capsys.readouterr().out)["data"]["error"]
+
+
+def test_health_does_not_retry_a_service_that_answers_with_an_error(
+        capsys: pytest.CaptureFixture[str]) -> None:
+    """Only a refused connection means "still starting"; an answer, even a 500, is the verdict."""
+    port = _free_port()
+    with _service_on(port, after=0.0, status=500) as handler:
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+                break
+            except OSError:
+                time.sleep(0.05)
+        started = time.monotonic()
+        rc = S.main(["health", "--service", f"http://127.0.0.1:{port}"])
+        elapsed = time.monotonic() - started
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and "500" in out["data"]["error"]
+    assert handler.requests == ["/api/setup/devices"] and elapsed < 2.0

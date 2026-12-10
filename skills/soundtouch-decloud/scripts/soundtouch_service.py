@@ -186,6 +186,10 @@ def validate_host(host: str) -> tuple[bool, str]:
     """
     if not host or host != host.strip():
         return False, "empty or padded address"
+    if "[" in host or "]" in host:
+        # render brackets an IPv6 address itself; a bracketed one would come out bracketed twice,
+        # http://[[2001:db8::10]]:8000, which no speaker can call.
+        return False, f"{host!r}: give an IPv6 address without the brackets"
     # The same rule parse_service applies to an address written into a speaker.
     unreachable = speakers_cannot_reach(host)
     if unreachable is not None:

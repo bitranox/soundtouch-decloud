@@ -188,6 +188,16 @@ def test_validate_host_refuses_anything_but_an_address_or_a_host_name(bad: str) 
     assert ok is False
 
 
+@pytest.mark.parametrize("bad", ["[2001:db8::10]", "[2001:db8::10", "2001:db8::10]", "[::1]"])
+def test_a_bracketed_ipv6_host_is_refused_rather_than_bracketed_twice(bad: str) -> None:
+    """render brackets an IPv6 address itself; one given in brackets came out as
+    http://[[2001:db8::10]]:8000, a SERVER_URL no speaker can call (R8-7)."""
+    ok, why = S.validate_host(bad)
+    assert ok is False and ("brackets" in why or "SPEAKERS" in why)
+    with pytest.raises(ValueError):
+        S.render_compose(bad)
+
+
 @pytest.mark.parametrize("version", ["latest\n    privileged: true", "1.2 .3", "v1;x", ""])
 def test_render_refuses_a_version_that_is_not_a_tag(version: str) -> None:
     with pytest.raises(ValueError, match="version"):

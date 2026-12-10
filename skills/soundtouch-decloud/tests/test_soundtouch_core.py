@@ -708,6 +708,11 @@ def test_a_plain_service_address_is_accepted_in_its_canonical_form(given: str, c
     assert C.parse_service(given) == canonical
 
 
+def test_a_half_bracketed_host_is_not_an_ipv6_address() -> None:
+    with pytest.raises(ValueError):
+        C.canonical_host("[2001:db8::10")
+
+
 @pytest.mark.parametrize("given", [
     'http://192.0.2.10:8000"\r\nsys reboot\r\n"$(reboot)',  # a second telnet command, shell text
     "http://192.0.2.10:8000\r\nsys reboot",

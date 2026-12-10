@@ -441,7 +441,9 @@ _LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", re.ASCII)
 def canonical_host(host: str) -> str:
     """An IP address ([bracketed] when IPv6) or an RFC 1123 host name, lower-cased; ValueError
     naming what is wrong for anything else."""
-    if host.startswith("["):
+    if host.startswith("[") or host.endswith("]"):
+        if not (host.startswith("[") and host.endswith("]")):
+            raise ValueError(f"{host!r} has an unbalanced bracket")
         return f"[{ipaddress.IPv6Address(host[1:-1])}]"
     labels = host.split(".")
     if labels[-1].isdigit():

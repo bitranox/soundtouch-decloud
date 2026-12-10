@@ -8,7 +8,8 @@ import contextlib
 import json
 import socket
 import threading
-from collections.abc import Callable, Iterator
+import time
+from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
 
 import pytest
@@ -797,3 +798,124 @@ def test_restore_answers_a_reply_that_is_not_http_with_an_envelope(
                 "--confirm"], link=_link(get=_empty_and_mounted))
     out = json.loads(capsys.readouterr().out)
     assert rc == 2 and out["ok"] is False and "A:" in out["data"]["error"]
+
+
+# --- every HTTP read is capped in size and time, and redirects stay on http(s) ----------------
+
+
+@contextlib.contextmanager
+def _serving(handle: Callable[[socket.socket], None]) -> Generator[str]:
+    """A raw TCP server on a free loopback port whose `handle` answers each connection in turn;
+    yields the base URL."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+
+    def serve() -> None:
+        with contextlib.suppress(OSError):
+            while True:
+                conn, _ = listener.accept()
+                with conn, contextlib.suppress(OSError):
+                    handle(conn)
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{listener.getsockname()[1]}"
+    finally:
+        with contextlib.suppress(OSError):
+            listener.shutdown(socket.SHUT_RDWR)
+        listener.close()
+        thread.join(timeout=10.0)
+
+
+_BIG = 4 * 1024 * 1024  # far past any reply this skill reads, and quick to send on loopback
+
+
+def _big_body(length_header: bool) -> Callable[[socket.socket], None]:
+    def handle(conn: socket.socket) -> None:
+        conn.recv(4096)
+        head = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n"
+        head += f"Content-Length: {_BIG}\r\n".encode() if length_header else b""
+        conn.sendall(head + b"\r\n")
+        piece = b"x" * 65536
+        for _ in range(_BIG // len(piece)):
+            conn.sendall(piece)
+    return handle
+
+
+@pytest.mark.parametrize("length_header", [True, False], ids=["content-length", "until-close"])
+@pytest.mark.parametrize("reader", [C.http_get, C.http_get_any_status],
+                         ids=["http_get", "http_get_any_status"])
+def test_a_body_past_the_cap_is_refused_rather_than_read_whole(
+        reader: Callable[..., str], length_header: bool) -> None:
+    """A registry URL read off a speaker can name a radio stream, whose body never ends: read
+    whole, it holds find until memory runs out."""
+    with _serving(_big_body(length_header)) as base, pytest.raises(C.SpeakerError, match="larger than"):
+        reader(f"{base}/registry", timeout=5.0)
+
+
+def _trickle(conn: socket.socket) -> None:
+    """A body that keeps coming, one byte every 50 ms, for four seconds: no single read ever
+    waits long enough for the socket timeout."""
+    conn.recv(4096)
+    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n")
+    for _ in range(80):
+        conn.sendall(b"x")
+        time.sleep(0.05)
+
+
+@pytest.mark.parametrize("reader", [C.http_get, C.http_get_any_status],
+                         ids=["http_get", "http_get_any_status"])
+def test_a_body_that_trickles_past_the_timeout_ends_the_call(reader: Callable[..., str]) -> None:
+    """urllib's timeout bounds each socket read, not the call; the whole answer must arrive
+    within it too."""
+    with _serving(_trickle) as base, pytest.raises(C.SpeakerError, match="longer than"):
+        reader(f"{base}/registry", timeout=1.0)
+
+
+def _redirect_to(target: str) -> Callable[[socket.socket], None]:
+    def handle(conn: socket.socket) -> None:
+        conn.recv(4096)
+        conn.sendall(f"HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\n"
+                     f"Connection: close\r\n\r\n".encode())
+    return handle
+
+
+@contextlib.contextmanager
+def _ftp_trap() -> Generator[tuple[str, list[object]]]:
+    """A listener posing as an FTP server: it records every connection and closes it at once."""
+    calls: list[object] = []
+
+    def handle(conn: socket.socket) -> None:
+        calls.append(conn.getpeername())
+
+    with _serving(handle) as base:
+        yield base.replace("http://", "ftp://") + "/stream.mp3", calls
+
+
+@pytest.mark.parametrize("reader", [C.http_get, C.http_get_any_status],
+                         ids=["http_get", "http_get_any_status"])
+def test_a_redirect_off_http_is_refused_without_connecting(reader: Callable[..., str]) -> None:
+    """urllib follows a redirect to ftp:// by default; the http-only check on the URL given says
+    nothing about where the server sends the call next."""
+    with _ftp_trap() as (ftp_url, calls), _serving(_redirect_to(ftp_url)) as base:
+        with pytest.raises(C.SpeakerError, match="redirect"):
+            reader(f"{base}/registry", timeout=3.0)
+    assert calls == []
+
+
+def test_a_redirect_between_http_addresses_is_still_followed() -> None:
+    def ok(conn: socket.socket) -> None:
+        conn.recv(4096)
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+
+    with _serving(ok) as target, _serving(_redirect_to(f"{target}/here")) as base:
+        assert C.http_get(f"{base}/there", timeout=3.0) == "ok"
+
+
+def test_the_stream_check_does_not_follow_a_redirect_off_http() -> None:
+    with _ftp_trap() as (ftp_url, calls), _serving(_redirect_to(ftp_url)) as base:
+        verdict = P.stream_verdict(f"{base}/live")
+    assert calls == []
+    assert verdict.playable is False

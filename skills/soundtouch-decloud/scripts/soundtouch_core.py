@@ -33,7 +33,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from enum import StrEnum
-from typing import Protocol, cast
+from typing import IO, Protocol, cast
 
 TELNET_PORT = 17000
 API_PORT = 8090
@@ -159,6 +159,7 @@ __all__ = [
     "registry_verdict",
     "PLAYBACK_PATH", "decode_playback_location", "slots_to_write", "missing_streams",
     "parse_presets", "port_open", "telnet_run", "http_get", "http_get_any_status",
+    "open_http", "read_capped", "MAX_BODY_BYTES",
     "decode_cloud_location", "stream_url_from_location", "is_cloud_location", "harvest_presets",
     "classify_stream", "playlist_targets", "PLAYLIST_TYPES",
     "http_date_header", "clock_state", "CLOCK_TOLERANCE_S",
@@ -994,12 +995,82 @@ def telnet_run(ip: str, commands: list[str], settle: float = 0.2) -> list[Telnet
     return out
 
 
+# The largest reply any read here takes. Every body this skill parses (a speaker's /presets,
+# /info or /now_playing, a registry, the service's device list) is a few KiB; a URL read off a
+# speaker's configuration can name a radio stream instead, whose body never ends.
+MAX_BODY_BYTES = 1024 * 1024
+_READ_PIECE = 64 * 1024
+
+
+class _HttpOnlyRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only to http or https. urllib's own handler also follows one to ftp://,
+    so a URL checked for http before the call could still end up somewhere else."""
+
+    def redirect_request(self, req: urllib.request.Request, fp: IO[bytes], code: int, msg: str,
+                         headers: http.client.HTTPMessage, newurl: str) -> urllib.request.Request | None:
+        if urllib.parse.urlsplit(newurl).scheme.lower() not in ("http", "https"):
+            fp.close()
+            raise urllib.error.URLError(f"redirect to {newurl!r} refused: only http and https "
+                                        f"are followed")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_HttpOnlyRedirects)
+
+
+def open_http(target: str | urllib.request.Request, timeout: float) -> http.client.HTTPResponse:
+    """urlopen for an http(s) URL whose redirects may not leave http(s); the caller checked the
+    scheme of `target` itself. Raises what urlopen raises."""
+    return cast("http.client.HTTPResponse", _OPENER.open(target, timeout=timeout))
+
+
+class _Body(Protocol):
+    """What read_capped reads from: an HTTPResponse, or the HTTPError that wraps one."""
+
+    def read1(self, n: int = -1, /) -> bytes: ...
+
+
+def read_capped(body: _Body, *, limit: int, deadline: float) -> tuple[bytes, bool]:
+    """Read at most `limit` bytes, in pieces, stopping at the monotonic `deadline`.
+
+    Returns the bytes and whether more were there. A socket timeout bounds each read, never the
+    whole body, so a server dripping a byte at a time holds a plain read() for ever; past the
+    deadline this raises TimeoutError, an OSError like the socket's own. Pieces, because read(n)
+    allocates n bytes up front and blocks until n arrive.
+    """
+    data = bytearray()
+    while len(data) <= limit:
+        piece = body.read1(min(_READ_PIECE, limit + 1 - len(data)))
+        if not piece:
+            return bytes(data), False
+        data += piece
+        if time.monotonic() > deadline:
+            raise TimeoutError("the whole answer took longer than the timeout")
+    return bytes(data[:limit]), True
+
+
+def _whole_body(body: _Body, url: str, deadline: float) -> str:
+    data, more = read_capped(body, limit=MAX_BODY_BYTES, deadline=deadline)
+    if more:
+        raise SpeakerError(f"{url}: the answer is larger than {MAX_BODY_BYTES} bytes, so it is no "
+                           f"reply this skill reads (a stream, say)")
+    return data.decode("utf-8", "replace")
+
+
 def http_get(url: str, timeout: float = 8.0) -> str:
+    """GET an http(s) URL and return its body; SpeakerError for anything else.
+
+    `timeout` bounds every socket wait AND the whole body: the answer must be complete within it.
+    A body over MAX_BODY_BYTES, or a redirect to anything but http(s), is refused.
+    """
     if not url.startswith(("http://", "https://")):
         raise SpeakerError(f"refusing non-http URL: {url}")
+    deadline = time.monotonic() + timeout
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 - scheme checked above
-            return resp.read().decode("utf-8", "replace")
+        with open_http(url, timeout) as resp:
+            return _whole_body(resp, url, deadline)
+    except TimeoutError as exc:
+        raise SpeakerError(f"{url}: no complete answer: {exc} ({timeout} s)") from exc
     except (OSError, ValueError, http.client.HTTPException) as exc:
         # A reply that is not HTTP at all (BadStatusLine, IncompleteRead) is an HTTPException, not
         # an OSError, and a URL urllib cannot parse (a malformed IPv6 literal, read off a speaker
@@ -1015,15 +1086,23 @@ def http_get_any_status(url: str, timeout: float = 8.0) -> str:
     fault (EVENT_IN_WRONG_STATE). http_get raises on that status, so a caller using it reads the
     one speaker that is answering with its diagnosis as a speaker that did not answer. Only a
     reader that parses the body for itself should use this; every other caller wants a 5xx to fail.
+    The same size, time and redirect limits as http_get apply.
     """
     if not url.startswith(("http://", "https://")):
         raise SpeakerError(f"refusing non-http URL: {url}")
+    deadline = time.monotonic() + timeout
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 - scheme checked above
-            return resp.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as exc:
-        with exc:
-            return exc.read().decode("utf-8", "replace")
+        try:
+            with open_http(url, timeout) as resp:
+                return _whole_body(resp, url, deadline)
+        except urllib.error.HTTPError as exc:
+            with exc:
+                # urllib hands the response itself over as the error's file.
+                if not isinstance(exc.fp, http.client.HTTPResponse):
+                    raise
+                return _whole_body(exc.fp, url, deadline)
+    except TimeoutError as exc:
+        raise SpeakerError(f"{url}: no complete answer: {exc} ({timeout} s)") from exc
     except (OSError, ValueError, http.client.HTTPException) as exc:
         # HTTPException covers a reply http.client cannot parse, which is not an OSError;
         # ValueError a URL urllib cannot parse.
@@ -1063,8 +1142,7 @@ def http_date_header(ip: str, timeout: float = 8.0) -> str | None:
     normal reading here and must not stop the rest of the survey.
     """
     try:
-        with urllib.request.urlopen(f"http://{ip}:{API_PORT}/info",  # noqa: S310 - literal scheme
-                                    timeout=timeout) as resp:
+        with open_http(f"http://{ip}:{API_PORT}/info", timeout) as resp:
             return resp.headers.get("Date")
     except urllib.error.HTTPError as exc:
         # An error status still came from the box's own server, stamped with its clock - and a
@@ -1083,7 +1161,7 @@ def speaker_post(ip: str, path: str, body: str, timeout: float = 15.0) -> None:
     try:
         # Built inside the try: Request parses the URL, so a malformed address raises here.
         req = urllib.request.Request(url, data=body.encode(), method="POST")
-        with urllib.request.urlopen(req, timeout=timeout):  # noqa: S310 - fixed http URL built above
+        with open_http(req, timeout):
             pass
     except (OSError, ValueError, http.client.HTTPException) as exc:
         # ValueError: an address urllib cannot parse, as in http_get.

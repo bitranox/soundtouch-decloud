@@ -41,7 +41,7 @@ try:
     from soundtouch_core import (API_PORT, PLAYBACK_PATH, ContentItemType, PresetEntry,
                                  RadioSource, SpeakerError, SpeakerLink, StreamKind,
                                  classify_stream, emit_envelope, harvest_presets,
-                                 http_date_header, http_get,
+                                 http_date_header, http_get, open_http, read_capped,
                                  orion_location, parse_presets, port_open, speaker_post,
                                  telnet_run,
                                  parse_sources, playlist_targets, relative_orion_location,
@@ -52,7 +52,7 @@ except ModuleNotFoundError:  # pragma: no cover - direct execution from another 
     from soundtouch_core import (API_PORT, PLAYBACK_PATH, ContentItemType, PresetEntry,
                                  RadioSource, SpeakerError, SpeakerLink, StreamKind,
                                  classify_stream, emit_envelope, harvest_presets,
-                                 http_date_header, http_get,
+                                 http_date_header, http_get, open_http, read_capped,
                                  orion_location, parse_presets, port_open, speaker_post,
                                  telnet_run,
                                  parse_sources, playlist_targets, relative_orion_location,
@@ -381,7 +381,8 @@ class NotHttpAnswer(Exception):
 
 
 def _fetch_head(url: str, timeout: float = 8.0) -> tuple[int | None, str, str]:
-    """Ask a candidate stream URL what it is, reading only the first couple of kilobytes.
+    """Ask a candidate stream URL what it is, reading only the first couple of kilobytes, within
+    `timeout` in all, following a redirect only to http or https.
 
     Every failure is a return value rather than an exception: this runs over a list of URLs and one
     dead station must not stop the rest being reported. The one exception is NotHttpAnswer, a
@@ -392,9 +393,9 @@ def _fetch_head(url: str, timeout: float = 8.0) -> tuple[int | None, str, str]:
         return None, "", ""
     req = urllib.request.Request(url, headers={"User-Agent": "SoundTouch", "Icy-MetaData": "1"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - scheme checked above
-            head = resp.read(2048).decode("utf-8", "replace")
-            return resp.status, resp.headers.get("Content-Type", ""), head
+        with open_http(req, timeout) as resp:
+            head, _ = read_capped(resp, limit=2048, deadline=time.monotonic() + timeout)
+            return resp.status, resp.headers.get("Content-Type", ""), head.decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         return exc.code, "", ""
     except http.client.BadStatusLine as exc:

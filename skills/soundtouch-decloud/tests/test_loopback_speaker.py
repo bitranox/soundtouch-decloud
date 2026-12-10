@@ -12,6 +12,8 @@ import contextlib
 import json
 import re
 import socket
+import struct
+import sys
 import threading
 from collections.abc import Iterator
 
@@ -41,6 +43,9 @@ class LoopbackSpeaker:
     def __init__(self, urls: dict[UrlField, str]) -> None:
         self.urls = dict(urls)
         self.received: list[str] = []
+        # A command the box answers by dropping the connection with a reset (RST) rather than a
+        # reply, as a box going down for a reboot may.
+        self.reset_on: str | None = None
         self._listeners: list[socket.socket] = []
         self._threads: list[threading.Thread] = []
 
@@ -62,7 +67,14 @@ class LoopbackSpeaker:
         with conn, conn.makefile("rb") as lines:
             conn.sendall(b"->")
             for raw in lines:
-                conn.sendall(self.answer(raw.rstrip(b"\r\n").decode()).encode())
+                command = raw.rstrip(b"\r\n").decode()
+                if command == self.reset_on:
+                    self.received.append(command)
+                    # Linger on with a zero timeout: close() then sends RST instead of FIN.
+                    linger = struct.pack("hh" if sys.platform == "win32" else "ii", 1, 0)
+                    conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+                    return
+                conn.sendall(self.answer(command).encode())
 
     def _serve(self, listener: socket.socket, talk: bool) -> None:
         with contextlib.suppress(OSError):
@@ -168,3 +180,33 @@ def test_find_reads_ports_and_urls_through_the_real_socket_calls(speaker: Loopba
     assert state.urls == ServiceUrls(CLOUD)
     assert state.info is not None and state.info.name == "Room1"  # HTTP came from the link
     assert F.classify(state) == F.SpeakerVerdict.NEEDS_MIGRATION
+
+
+# --- a box that resets the connection as it goes down for a reboot (R3-4) ---------------------
+
+
+def test_a_reset_after_the_command_is_an_unfinished_reply_not_an_error(
+        speaker: LoopbackSpeaker) -> None:
+    speaker.reset_on = "sys reboot"
+    replies = C.telnet_run(IP, ["sys reboot"], settle=0.0)
+    assert [(r.cmd, r.complete) for r in replies] == [("sys reboot", False)]
+
+
+def test_a_reboot_the_box_answers_with_a_reset_still_waits_for_it(
+        speaker: LoopbackSpeaker, capsys: pytest.CaptureFixture[str]) -> None:
+    """The command was sent; whether the box went down is what wait_down proves next, so a
+    connection that ends in a reset rather than a reply is no reason to stop there."""
+    speaker.reset_on = "sys reboot"
+    asked: list[int] = []
+
+    def port_open(_ip: str, port: int, /, timeout: float = 3.0) -> bool:
+        asked.append(port)
+        return len(asked) > 1  # down at the first look, up at the next
+
+    link = C.SpeakerLink(get=_http, get_any_status=_http, post=C.speaker_post,
+                         telnet=C.telnet_run, port_open=port_open, date_header=_no_date)
+    rc = O.run(["--ip", IP, "reboot", "--confirm"], link=link)
+    out = json.loads(capsys.readouterr().out)
+    assert speaker.received == ["sys reboot"]
+    assert (out["data"].get("down_after_s"), out["data"].get("up_after_s")) == (0.0, 0.0), out
+    assert rc == 0, out

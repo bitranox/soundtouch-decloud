@@ -962,6 +962,11 @@ def read_to_prompt(sock: PromptSocket, timeout: float = 10.0) -> tuple[str, bool
     The flag matters because a timeout returns whatever arrived so far. Reported as an ordinary
     reply, a truncated read is indistinguishable from a complete one, so a command that never
     finished reads as one that succeeded.
+
+    A connection the box ends while the reply is read - closed, or reset as a box going down for
+    `sys reboot` may - is the same unfinished reply, not an error: the command was sent, and what
+    it did is for the caller to prove (reboot's wait_down). A write on the dead connection after
+    this still fails.
     """
     sock.settimeout(timeout)
     buf = b""
@@ -969,7 +974,7 @@ def read_to_prompt(sock: PromptSocket, timeout: float = 10.0) -> tuple[str, bool
     while time.monotonic() < deadline:
         try:
             chunk = sock.recv(4096)
-        except TimeoutError:
+        except (TimeoutError, ConnectionError):
             break
         if not chunk:
             break

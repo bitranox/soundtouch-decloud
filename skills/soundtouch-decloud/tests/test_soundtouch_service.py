@@ -4,6 +4,8 @@ The compose rules are the ones that silently produce a service which starts, ans
 discovers nothing, so they are asserted rather than trusted.
 """
 import json
+from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 import soundtouch_service as S
@@ -197,3 +199,30 @@ def test_a_data_dir_with_spaces_is_written_as_one_quoted_entry() -> None:
     compose = S.render_compose("192.0.2.10", data_dir="/opt/sound touch")
     volume = compose.split("    volumes:\n", 1)[1].strip().removeprefix("- ")
     assert json.loads(volume) == "/opt/sound touch:/app/data"
+
+
+# --- check-docker asks the daemon, not just the client (R3-8) ---------------------------------
+
+DAEMON_DOWN = ("", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. "
+                   "Is the docker daemon running?\n", 1)
+DAEMON_DENIED = ("", "permission denied while trying to connect to the Docker daemon socket at "
+                     "unix:///var/run/docker.sock: Get \"http://%2Fvar%2Frun%2Fdocker.sock/v1.47/info\": "
+                     "dial unix /var/run/docker.sock: connect: permission denied\n", 1)
+
+
+@pytest.mark.parametrize(("info", "hint"), [(DAEMON_DOWN, "systemctl start docker"),
+                                            (DAEMON_DENIED, "usermod -aG docker")],
+                         ids=["daemon-down", "not-in-docker-group"])
+def test_check_docker_is_a_no_when_the_daemon_does_not_answer(
+        docker_standin: Callable[..., Path], capsys: pytest.CaptureFixture[str],
+        info: tuple[str, str, int], hint: str) -> None:
+    """`docker compose version` needs no daemon, so it said ready on a machine where the next
+    `docker compose up` fails: Docker Desktop not started, or a user not yet in the docker group."""
+    calls = docker_standin(info=info)
+    rc = S.main(["check-docker"])
+    body = json.loads(capsys.readouterr().out)
+    assert ["info", "--format", "{{.ServerVersion}}"] in [json.loads(line) for line in
+                                                          calls.read_text(encoding="utf-8").splitlines()]
+    assert (rc, body["ok"], body["data"]["compose"], body["data"]["daemon"]) == (1, False, True, False)
+    assert info[1].strip() in body["data"]["daemon_error"]
+    assert hint in body["data"]["next"]

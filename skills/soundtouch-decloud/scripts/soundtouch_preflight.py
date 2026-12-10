@@ -67,10 +67,25 @@ def _service_install_hint() -> Callable[[str], str]:
 
 install_hint = _service_install_hint()
 
+# Kept in step with soundtouch_service's daemon hints, which this script cannot import on a Python
+# older than 3.11; a test holds the two copies together.
+_DAEMON_DOWN_HINT = ("Docker is installed but its engine is not running or does not answer. Start "
+                     "it (Docker Desktop: open it and wait until it says it is running; Linux: "
+                     "`sudo systemctl start docker`), then run the check again.")
+_DAEMON_DENIED_HINT = ("Docker is running, but this user may not use it yet. Run: sudo usermod -aG "
+                       "docker $USER, then log out and back in, and run the check again.")
+
+
+def daemon_hint(error: str) -> str:
+    """What to do about an engine that did not answer: start it, or let this user use it. Told
+    apart by the client's own error text, which Docker does not translate."""
+    return _DAEMON_DENIED_HINT if "permission denied" in error.lower() else _DAEMON_DOWN_HINT
+
 MIN_PYTHON = (3, 11)
 
 WhichFn = Callable[[str], "str | None"]
 VersionFn = Callable[["list[str]"], str]
+DaemonFn = Callable[[str], "str | None"]
 
 
 class Tool(StrEnum):
@@ -157,7 +172,8 @@ _PY_HINTS: dict[str, str] = {
 }
 
 __all__ = ["CheckResult", "SystemFamily", "Tool", "detect_system", "check_python", "check_uv", "check_docker", "check_compose",
-           "check_pytest", "system_family", "linux_family", "run_checks", "build_parser", "main"]
+           "check_pytest", "system_family", "linux_family", "run_checks", "build_parser", "main",
+           "daemon_hint", "DaemonFn"]
 
 
 def detect_system(system: str = "", *, release: str = "/etc/os-release") -> str:
@@ -212,6 +228,22 @@ def _version_of(argv: list[str]) -> str:
     return (done.stdout or done.stderr or "").strip().splitlines()[0] if done.returncode == 0 else ""
 
 
+def _daemon_problem(docker: str) -> str | None:
+    """None when the Docker engine answers `docker info`, else what the client said."""
+    try:
+        done = subprocess.run([docker, "info", "--format", "{{.ServerVersion}}"],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=20, check=False)
+    except subprocess.TimeoutExpired:
+        return "`docker info` did not answer within 20 s"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return str(exc)
+    if done.returncode == 0:
+        return None
+    said = [line.strip() for line in done.stderr.splitlines() if line.strip()]
+    return " ".join(said) or f"`docker info` exited {done.returncode}"
+
+
 def check_python(*, which: WhichFn = shutil.which, version: VersionFn = _version_of) -> CheckResult:
     """The interpreter the other scripts will run on.
 
@@ -248,20 +280,36 @@ def check_docker(system: str, *, which: WhichFn = shutil.which,
     found = which("docker")
     return CheckResult(
         tool=Tool.DOCKER, required=True, present=bool(found),
-        detail=version(["docker", "--version"]) if found else "not on PATH",
+        # The full path: on Windows a bare name finds only a docker.exe, never a docker.cmd.
+        detail=version([found, "--version"]) if found else "not on PATH",
         why="the replacement service runs as a container", install=install_hint(system))
 
 
 def check_compose(system: str, *, which: WhichFn = shutil.which,
-                  version: VersionFn = _version_of) -> CheckResult:
-    """The compose plugin, reported on its own line rather than folded into Docker.
+                  version: VersionFn = _version_of,
+                  daemon: DaemonFn = _daemon_problem) -> CheckResult:
+    """The compose plugin, reported on its own line rather than folded into Docker, and the
+    Docker engine it needs.
 
     `docker` on PATH without `docker compose` is a real and common state, and it fails later at
     `docker compose up`. Folded into one check, the VERDICT would be right and the ADVICE wrong: it
     would tell somebody who has just installed Docker to install Docker. The plugin is its own package on
     most Linux distributions, so it gets its own instruction.
+
+    `docker compose version` answers without the engine, and `docker compose up` does not, so
+    `docker info` is asked too. An engine that is not running (Docker Desktop not started) or
+    that this user may not use (not yet in the docker group) reads missing here, with its own
+    instruction.
     """
-    detail = version(["docker", "compose", "version"]) if which("docker") else ""
+    docker = which("docker")
+    detail = version([docker, "compose", "version"]) if docker else ""
+    problem = daemon(docker) if docker and detail else None
+    if docker and detail and problem is not None:
+        return CheckResult(
+            tool=Tool.COMPOSE, required=True, present=False,
+            detail=f"{detail}, but the Docker engine does not answer: {problem}",
+            why="the service is started with `docker compose up`, which needs the engine",
+            install=daemon_hint(problem))
     # Named for the COMMAND, not the package. `docker-compose` is also the deprecated standalone
     # v1 binary, so a reader who searches that label lands on the wrong tool and can install it.
     return CheckResult(
@@ -290,17 +338,18 @@ def _with_python_install(result: CheckResult, system: str) -> CheckResult:
 
 
 def run_checks(system: str, *, which: WhichFn = shutil.which,
-               version: VersionFn = _version_of) -> list[CheckResult]:
+               version: VersionFn = _version_of,
+               daemon: DaemonFn = _daemon_problem) -> list[CheckResult]:
     """Every check, in the order the owner needs them.
 
-    BOTH seams are forwarded. Injecting only the PATH lookup leaves the version calls hitting the
+    EVERY seam is forwarded. Injecting only the PATH lookup leaves the version calls hitting the
     real machine, so a test that says "pretend docker is installed" still asks the actual docker
     for its version - which passes wherever docker happens to exist and fails everywhere else.
     """
     results = [check_python(which=which, version=version),
                check_uv(system, which=which, version=version),
                check_docker(system, which=which, version=version),
-               check_compose(system, which=which, version=version),
+               check_compose(system, which=which, version=version, daemon=daemon),
                check_pytest(which=which, version=version)]
     return [_with_python_install(result, system) for result in results]
 

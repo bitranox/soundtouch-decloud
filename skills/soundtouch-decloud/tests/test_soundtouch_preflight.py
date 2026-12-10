@@ -7,11 +7,13 @@ everything is installed has never been asked the question it exists to answer.
 import json
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 import soundtouch_preflight as P
 from soundtouch_service import INSTALL_HINTS
+from soundtouch_service import daemon_hint as service_daemon_hint
 
 
 def _which(*present: str) -> P.WhichFn:
@@ -21,6 +23,11 @@ def _which(*present: str) -> P.WhichFn:
 
 def _version(_argv: list[str]) -> str:
     return "1.2.3"
+
+
+def _engine_answers(_docker: str) -> str | None:
+    """A Docker engine that answers `docker info`."""
+    return None
 
 
 # --- platform detection ---------------------------------------------------------------------
@@ -90,7 +97,7 @@ def test_compose_absent_is_its_own_finding_and_docker_stays_present():
 
     which = _which("docker")
     docker = P.check_docker("debian", which=which, version=version)
-    compose = P.check_compose("debian", which=which, version=version)
+    compose = P.check_compose("debian", which=which, version=version, daemon=_engine_answers)
     assert docker.present is True
     assert compose.present is False
     assert "docker-compose-plugin" in (compose.install or "")
@@ -105,7 +112,8 @@ def test_compose_is_not_probed_when_docker_is_absent():
 
 
 def test_compose_present_reports_its_version():
-    result = P.check_compose("debian", which=_which("docker"), version=_version)
+    result = P.check_compose("debian", which=_which("docker"), version=_version,
+                             daemon=_engine_answers)
     assert (result.present, result.detail) == (True, "1.2.3")
 
 
@@ -157,7 +165,8 @@ def test_nothing_installed_names_every_required_tool():
 
 
 def test_pytest_absent_does_not_make_the_run_fail():
-    results = P.run_checks("debian", which=_which("uv", "docker"), version=_version)
+    results = P.run_checks("debian", which=_which("uv", "docker"), version=_version,
+                           daemon=_engine_answers)
     assert [r.tool for r in results if r.required and not r.present] == []
 
 
@@ -175,7 +184,9 @@ def test_every_missing_required_tool_carries_an_install_instruction():
 
 # --- the CLI --------------------------------------------------------------------------------
 
-def test_the_cli_exits_zero_and_prints_an_envelope_on_this_machine(capsys: pytest.CaptureFixture[str]) -> None:
+def test_the_cli_exits_zero_and_prints_an_envelope_on_this_machine(
+        docker_standin: Callable[..., Path], capsys: pytest.CaptureFixture[str]) -> None:
+    """Docker is the stand-in, so the run never asks a real Docker engine anything."""
     rc = P.main([])
     body = json.loads(capsys.readouterr().out)
     assert set(body) >= {"ok", "command", "data"}
@@ -184,7 +195,8 @@ def test_the_cli_exits_zero_and_prints_an_envelope_on_this_machine(capsys: pytes
     assert (rc == 0) == body["ok"]
 
 
-def test_an_unknown_system_still_answers_rather_than_failing(capsys: pytest.CaptureFixture[str]) -> None:
+def test_an_unknown_system_still_answers_rather_than_failing(
+        docker_standin: Callable[..., Path], capsys: pytest.CaptureFixture[str]) -> None:
     assert P.main(["--system", "haiku"]) in (0, 1)
     body = json.loads(capsys.readouterr().out)
     assert body["data"]["system"] == "haiku"
@@ -204,8 +216,15 @@ def test_every_version_reported_comes_from_the_injected_seam():
     detail is the injected sentinel catches that directly - a half-forwarded seam reports the real
     machine's version string here, or an empty one, and neither is the sentinel.
     """
+    asked: list[str] = []
+
+    def daemon(docker: str) -> str | None:
+        asked.append(docker)
+        return None
+
     results = P.run_checks("debian", which=_which("uv", "docker", "pytest"),
-                           version=lambda _argv: "INJECTED")
+                           version=lambda _argv: "INJECTED", daemon=daemon)
+    assert asked == ["/usr/bin/docker"]
     assert [r.tool for r in results] == [P.Tool.PYTHON, P.Tool.UV, P.Tool.DOCKER, P.Tool.COMPOSE,
                                          P.Tool.PYTEST]
     for result in results:
@@ -269,3 +288,33 @@ def test_preflight_reports_a_python_older_than_the_floor_instead_of_crashing(
     python = next(c for c in out["data"]["checks"] if c["tool"] == "python")
     assert run.returncode == 1 and python["present"] is False, run.stderr
     assert "apt" in python["install"]
+
+
+# --- the compose check asks the daemon too (R3-8) ---------------------------------------------
+
+
+@pytest.mark.parametrize(("info", "hint"), [
+    (("", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker "
+          "daemon running?\n", 1), "systemctl start docker"),
+    (("", "permission denied while trying to connect to the Docker daemon socket at "
+          "unix:///var/run/docker.sock\n", 1), "usermod -aG docker"),
+], ids=["daemon-down", "not-in-docker-group"])
+def test_compose_reads_missing_when_the_daemon_does_not_answer(
+        docker_standin: Callable[..., Path], capsys: pytest.CaptureFixture[str],
+        info: tuple[str, str, int], hint: str) -> None:
+    """The compose client answers without a daemon, and `docker compose up` is what needs one."""
+    docker_standin(info=info)
+    rc = P.main(["--system", "debian"])
+    body = json.loads(capsys.readouterr().out)
+    compose = next(c for c in body["data"]["checks"] if c["tool"] == "docker compose")
+    assert rc == 1 and "docker compose" in body["data"]["missing"]
+    assert compose["present"] is False and info[1].strip() in compose["detail"]
+    assert hint in compose["install"]
+
+
+def test_the_daemon_hints_are_the_service_s_own() -> None:
+    """The preflight keeps its own copy, since it must start on a Python too old to import the
+    service; the two copies must say the same."""
+    for said in ("permission denied", "Cannot connect to the Docker daemon"):
+        assert P.daemon_hint(said) == service_daemon_hint(said)
+    assert P.daemon_hint("permission denied") != P.daemon_hint("Cannot connect")

@@ -59,6 +59,14 @@ _DESKTOP = "Install Docker Desktop from docker.com, start it, then run the check
 _DEB = ("Run: curl -fsSL https://get.docker.com | sh    then: sudo usermod -aG docker $USER "
         "and log out and back in.")
 _RPM = "Run: sudo dnf install docker docker-compose-plugin    then: sudo systemctl enable --now docker"
+# The engine behind the client: `docker compose version` answers without it, `docker compose up`
+# does not. The two hints are told apart by the client's own error text, which Docker does not
+# translate.
+DAEMON_DOWN_HINT = ("Docker is installed but its engine is not running or does not answer. Start "
+                    "it (Docker Desktop: open it and wait until it says it is running; Linux: "
+                    "`sudo systemctl start docker`), then run the check again.")
+DAEMON_DENIED_HINT = ("Docker is running, but this user may not use it yet. Run: sudo usermod -aG "
+                      "docker $USER, then log out and back in, and run the check again.")
 _NAS = ("Install the Container Manager (Synology) or Container Station (QNAP) package from the "
         "vendor's package centre, then run the check again.")
 
@@ -85,7 +93,8 @@ INSTALL_HINTS = {
 }
 
 __all__ = ["Command", "DockerReport", "Network", "build_parser", "install_hint", "render_compose",
-           "validate_host", "docker_report", "main", "DEFAULT_MGMT_PASSWORD"]
+           "validate_host", "docker_report", "daemon_problem", "daemon_hint", "main",
+           "DEFAULT_MGMT_PASSWORD", "DAEMON_DOWN_HINT", "DAEMON_DENIED_HINT"]
 
 
 class Command(StrEnum):
@@ -106,27 +115,31 @@ class Network(StrEnum):
 
 @dataclass(frozen=True)
 class DockerReport:
-    """What `docker compose version` told us, with only the fields that path could fill.
+    """What `docker compose version` and `docker info` told us, with only the fields that path
+    could fill.
 
     `compose_version` is set when the command ran, `compose_error` when it could not be run at all;
-    both stay None when Docker itself is missing, so the JSON carries exactly the keys that apply.
+    `daemon` says whether the engine answered `docker info`, and `daemon_error` what the client
+    said when it did not. All stay None when Docker itself is missing, so the JSON carries exactly
+    the keys that apply.
     """
 
     docker: bool
     compose: bool
     compose_version: str | None = None
     compose_error: str | None = None
+    daemon: bool | None = None
+    daemon_error: str | None = None
 
     @property
     def ready(self) -> bool:
-        return self.docker and self.compose
+        return self.docker and self.compose and self.daemon is True
 
     def to_json(self) -> dict[str, object]:
         out: dict[str, object] = {"docker": self.docker, "compose": self.compose}
-        if self.compose_version is not None:
-            out["compose_version"] = self.compose_version
-        if self.compose_error is not None:
-            out["compose_error"] = self.compose_error
+        optional = {"compose_version": self.compose_version, "compose_error": self.compose_error,
+                    "daemon": self.daemon, "daemon_error": self.daemon_error}
+        out.update({key: value for key, value in optional.items() if value is not None})
         return out
 
 
@@ -257,17 +270,45 @@ def render_compose(host: str, version: str = "latest", data_dir: str = "/opt/sou
 """
 
 
+def daemon_problem(docker: str, timeout: float = 20.0) -> str | None:
+    """None when the Docker engine answers `docker info`, else what the client said.
+
+    `docker` is the client's full path: on Windows a bare name finds only a docker.exe, never the
+    docker.cmd a PATH lookup can name.
+    """
+    try:
+        proc = subprocess.run([docker, "info", "--format", "{{.ServerVersion}}"],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        return f"`docker info` did not answer within {timeout:g} s"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return str(exc)
+    if proc.returncode == 0:
+        return None
+    said = [line.strip() for line in proc.stderr.splitlines() if line.strip()]
+    return " ".join(said) or f"`docker info` exited {proc.returncode}"
+
+
+def daemon_hint(error: str) -> str:
+    """What to do about an engine that did not answer: start it, or let this user use it."""
+    return DAEMON_DENIED_HINT if "permission denied" in error.lower() else DAEMON_DOWN_HINT
+
+
 def docker_report() -> DockerReport:
-    """What is installed, and whether compose is usable."""
-    if shutil.which("docker") is None:
+    """What is installed, whether compose is usable, and whether the engine answers."""
+    docker = shutil.which("docker")
+    if docker is None:
         return DockerReport(docker=False, compose=False)
     try:
-        proc = subprocess.run(["docker", "compose", "version"], capture_output=True, text=True,
+        proc = subprocess.run([docker, "compose", "version"], capture_output=True, text=True,
                               encoding="utf-8", errors="replace", timeout=30, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         return DockerReport(docker=True, compose=False, compose_error=str(exc))
     version = proc.stdout.strip().splitlines()[0] if proc.stdout.strip() else ""
-    return DockerReport(docker=True, compose=proc.returncode == 0, compose_version=version)
+    problem = daemon_problem(docker)
+    return DockerReport(docker=True, compose=proc.returncode == 0, compose_version=version,
+                        daemon=problem is None, daemon_error=problem)
 
 
 def _emit(command: Command, ok: bool, data: dict[str, object], code: int = 1) -> int:
@@ -285,7 +326,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
-    sub.add_parser(Command.CHECK_DOCKER.value, help="is Docker and compose available")
+    sub.add_parser(Command.CHECK_DOCKER.value,
+                   help="is Docker and compose installed, and does the Docker engine answer")
     p_render = sub.add_parser(Command.RENDER.value, help="write the compose file")
     p_render.add_argument("--host", required=True,
                           help="address the speakers will call back to: an IP address or a "
@@ -327,7 +369,9 @@ _FOREIGN_REGISTRY_NEXT = (
 def _check_docker() -> int:
     report = docker_report()
     data = report.to_json()
-    if not report.ready:
+    if report.docker and report.compose and report.daemon_error is not None:
+        data["next"] = daemon_hint(report.daemon_error)
+    elif not report.ready:
         data["next"] = ("Docker is not usable here. Ask the owner which system this is, then: "
                         + install_hint(""))
     return _emit(Command.CHECK_DOCKER, report.ready, data)

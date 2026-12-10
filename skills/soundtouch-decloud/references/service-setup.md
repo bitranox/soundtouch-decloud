@@ -74,10 +74,13 @@ speakers. If the owner already has a way to run a service, do not make Docker a 
 Check first, and only offer to install if it is missing:
 
 ```bash
-docker --version && docker compose version
+docker --version && docker compose version && docker info
 ```
 
-Or run `uv run scripts/soundtouch_service.py check-docker`, which answers the same in JSON, and
+`docker compose version` answers without the Docker engine; `docker info` is the one that needs it,
+as `docker compose up` will. Or run `uv run scripts/soundtouch_service.py check-docker`, which
+answers the same in JSON (`daemon` false and `daemon_error` when the engine does not answer, with
+a `next` saying whether to start it or to add the user to the docker group), and
 `install-hint <system>` for the instruction below.
 
 If that fails, ask which system the machine runs and walk them through it:
@@ -89,9 +92,10 @@ If that fails, ask which system the machine runs and walk them through it:
 | Fedora, RHEL                    | `sudo dnf install docker docker-compose-plugin` then `sudo systemctl enable --now docker`               |
 | Synology, QNAP                  | Install the Container Manager or Container Station package from the vendor's package centre             |
 
-Re-run the check afterwards and confirm both commands answer before continuing. On Linux, if
-`docker` needs `sudo` after installing, the group change has not taken effect yet: they must log out
-and back in.
+Re-run the check afterwards and confirm all three commands answer before continuing. On Linux, if
+`docker info` says permission denied (or `docker` needs `sudo`) after installing, the group change
+has not taken effect yet: they must log out and back in. If it says it cannot connect to the
+daemon, the engine is not running: start Docker Desktop, or `sudo systemctl start docker`.
 
 ## Phase 4: the container
 

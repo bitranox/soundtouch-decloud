@@ -289,10 +289,12 @@ Check the registry first (`soundtouch_service.py health --service <service>`): a
 so on a service whose registry names another host the conversion turns working presets into
 silent ones. If the registry was corrected since the speakers last started, reboot them before
 converting: a speaker resolves against the registry it read at boot, not the one the service
-serves now (see "The registry names another host" in troubleshooting.md). Convert one button,
-play it with `soundtouch_onboard.py --ip <speaker-ip> play --preset 1 --expect <station> --confirm`
-(volume down first), then the rest. Account sharing may carry the change to
-the other speakers of the account, which is harmless: it is the same station.
+serves now (see "The registry names another host" in troubleshooting.md). `relativize` rewrites
+every host-bound button of the speaker in one run; there is no option for a single button. After
+it, prove one rewritten button plays, volume down first, with a button `rewrote` lists in place of
+the 3: `soundtouch_onboard.py --ip <speaker-ip> play --preset 3 --expect <station> --confirm`.
+Account sharing may carry the change to the other speakers of the account, which is harmless: it
+is the same station.
 
 `check` reports which BUTTONS are wrong, not just which streams are absent. The right station on
 the wrong button is still wrong, and comparing streams alone calls that correct.

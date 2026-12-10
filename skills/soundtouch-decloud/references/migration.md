@@ -147,7 +147,7 @@ radio says it is bound either way: by the rule above, a speaker without an accou
 later checks, and says so in the speaker's `account_inferred` field rather than calling it
 `needs-account`. Opening SSH on such a speaker still needs onboard's `--assume-paired`
 (access-and-rooting.md), because that check runs on `/info` alone. `unreadable` means a read of `/info`,
-`/sources` or `/presets` failed (the envelope's `*_error` field says which), so the account may be
+`/sources`, `/presets`, the service URLs or the registry failed (`not_read` lists which), so the account may be
 unknown rather than missing: give the speaker about 90 seconds after a restart and look
 again. A speaker that was registered to the Bose cloud brings its account with it; one that was
 factory reset does not. Ask the service which accounts it already knows, then bind:

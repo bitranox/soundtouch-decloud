@@ -5,8 +5,9 @@
     uv run scripts/soundtouch_find.py --ip 192.0.2.31
 
 Prints a JSON envelope with one verdict per speaker, the first that applies of: not-answering,
-needs-migration, registry-foreign, unreadable, needs-account, sources-not-ready, needs-presets,
-clock-wrong, ready. Exit 0 when every speaker answered, whatever its verdict; 1 when one did not
+needs-migration, other-service (only with --service), registry-foreign, unreadable, needs-account,
+sources-not-ready, needs-presets, clock-wrong, ready. A speaker is never ready on a read that did
+not happen: `not_read` names each part that could not be read. Exit 0 when every speaker answered, whatever its verdict; 1 when one did not
 or none was found; 2 when the service could not be read.
 """
 
@@ -26,7 +27,8 @@ try:
                                  ServiceUrls,
                                  SpeakerError, UrlField, clock_state, http_date_header, http_get,
                                  parse_presets, parse_service, parse_sources, parse_urls,
-                                 port_open, json_list, json_object, registry_verdict, telnet_run)
+                                 port_open, json_list, json_object, registry_verdict,
+                                 service_urls, telnet_run)
 except ModuleNotFoundError:  # pragma: no cover - direct execution from another directory
     sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
     from soundtouch_core import (API_PORT, SSH_PORT, TELNET_PORT, ClockState, ClockVerdict,
@@ -34,7 +36,8 @@ except ModuleNotFoundError:  # pragma: no cover - direct execution from another 
                                  ServiceUrls,
                                  SpeakerError, UrlField, clock_state, http_date_header, http_get,
                                  parse_presets, parse_service, parse_sources, parse_urls,
-                                 port_open, json_list, json_object, registry_verdict, telnet_run)
+                                 port_open, json_list, json_object, registry_verdict,
+                                 service_urls, telnet_run)
 
 __all__ = ["DeviceInfo", "DiscoveredDevice", "SpeakerState", "SpeakerVerdict", "account_inferred",
            "build_parser", "classify", "describe_state", "parse_info", "speaker_state", "main"]
@@ -50,6 +53,7 @@ class SpeakerVerdict(StrEnum):
 
     NOT_ANSWERING = "not-answering"
     NEEDS_MIGRATION = "needs-migration"
+    OTHER_SERVICE = "other-service"
     REGISTRY_FOREIGN = "registry-foreign"
     UNREADABLE = "unreadable"
     NEEDS_ACCOUNT = "needs-account"
@@ -99,6 +103,25 @@ class SpeakerState:
     preset_count: int | None = None
     presets_error: str | None = None
     clock: ClockState | None = None
+    expected: ServiceUrls | None = None
+
+    def other_service(self) -> dict[str, dict[str, str]]:
+        """The URLs that name another address than the service given, as want and have."""
+        if self.expected is None or self.urls is None:
+            return {}
+        return {field.value: {"want": want, "have": self.urls.get(field)}
+                for field, want in self.expected.values.items() if self.urls.get(field) != want}
+
+    def not_read(self) -> list[str]:
+        """Each part of the speaker that was asked for and could not be read."""
+        registry_unread = (self.registry is not None
+                           and self.registry.verdict == RegistryVerdict.UNREADABLE)
+        parts = ((self.info_error is not None, "info"),
+                 (self.telnet_error is not None, "service URLs"),
+                 (registry_unread, "registry"),
+                 (self.sources_error is not None, "sources"),
+                 (self.presets_error is not None, "presets"))
+        return [name for unread, name in parts if unread]
 
     @property
     def verdict(self) -> SpeakerVerdict:
@@ -114,11 +137,15 @@ class SpeakerState:
         if not self.ports.get(API_PORT):
             return out | self._verdict_json()
         out |= self._info_json() | self._telnet_json()
+        if self.other_service():
+            out["other_service"] = self.other_service()
         if self.registry is not None:
             out["registry"] = self.registry.to_json()
         out |= self._sources_json() | self._presets_json()
         if self.clock is not None:
             out["clock"] = self.clock.to_json()
+        if self.not_read():
+            out["not_read"] = self.not_read()
         return out | self._verdict_json()
 
     def _verdict_json(self) -> dict[str, object]:
@@ -177,15 +204,18 @@ def classify(state: SpeakerState) -> SpeakerVerdict:
         return SpeakerVerdict.NOT_ANSWERING
     if state.cloud_leftovers:
         return SpeakerVerdict.NEEDS_MIGRATION
+    if state.other_service():
+        return SpeakerVerdict.OTHER_SERVICE
     # Right after migration, because it is the fault that hides behind a finished one: every URL
-    # names the service, every source reads READY, and radio still fails. Only "foreign" counts;
-    # an unreadable registry is not knowing, and DNS mode names the Bose cloud on purpose.
+    # names the service, every source reads READY, and radio still fails. Only "foreign" counts
+    # here; an unreadable registry falls to "unreadable" below, and DNS mode names the Bose cloud
+    # on purpose.
     if state.registry is not None and state.registry.verdict == RegistryVerdict.FOREIGN:
         return SpeakerVerdict.REGISTRY_FOREIGN
     # A failed read never saw what it was asked for: no account, no sources and no presets must
-    # not be claimed from a question the speaker did not answer. The *_error fields say which.
-    if any(error is not None
-           for error in (state.info_error, state.sources_error, state.presets_error)):
+    # not be claimed from a question the speaker did not answer, and neither must "ready" when its
+    # service URLs or the registry it reads could not be read. not_read says which.
+    if state.not_read():
         return SpeakerVerdict.UNREADABLE
     if (state.info is None or not state.info.account) and not account_inferred(state):
         return SpeakerVerdict.NEEDS_ACCOUNT
@@ -209,6 +239,11 @@ _ADVICE: Mapping[SpeakerVerdict, str] = {
     SpeakerVerdict.NEEDS_MIGRATION: (
         "This speaker is still trying to reach the Bose cloud, which no longer "
         "exists. It needs its service addresses rewritten."),
+    SpeakerVerdict.OTHER_SERVICE: (
+        "This speaker is set up for a different service address than the one "
+        "given here - an old one, usually - so it stops playing as soon as it "
+        "restarts. Point it at this service again (soundtouch_onboard.py "
+        "migrate), then restart it."),
     SpeakerVerdict.REGISTRY_FOREIGN: (
         "This speaker is set up correctly, but the service it asks for its "
         "radio sources sends it to a different address, so stations and "
@@ -219,7 +254,8 @@ _ADVICE: Mapping[SpeakerVerdict, str] = {
         "starts and keeps the old ones until it restarts."),
     SpeakerVerdict.UNREADABLE: (
         "This speaker answers on the network but did not answer every question "
-        "about itself (its account, radio sources or presets), so nothing can be "
+        "about itself (its account, service addresses, radio registry, radio "
+        "sources or presets), so nothing can be "
         "said about those yet. If it was just restarted, give it about 90 "
         "seconds and look again; if it stays this way, restart it."),
     SpeakerVerdict.NEEDS_ACCOUNT: (
@@ -297,13 +333,18 @@ def _read_preset_count(ip: str) -> tuple[int | None, str | None]:
         return None, str(exc)
 
 
-def speaker_state(ip: str) -> SpeakerState:
-    """Everything worth knowing about one speaker, without changing anything."""
+def speaker_state(ip: str, service: str | None = None) -> SpeakerState:
+    """Everything worth knowing about one speaker, without changing anything.
+
+    Given the service address, the speaker's URLs are also judged against the ones it asks for.
+    """
     ports = {port: port_open(ip, port) for port in PROBED_PORTS}
     if not ports[API_PORT]:
         return SpeakerState(ip=ip, ports=ports)
     info, info_error = _read_info(ip)
-    urls, telnet_error = _read_urls(ip) if ports[TELNET_PORT] else (None, None)
+    urls, telnet_error = (_read_urls(ip) if ports[TELNET_PORT] else
+                          (None, f"diagnostic port {TELNET_PORT} closed, so the service URLs "
+                                 f"were not read"))
     leftovers = urls.cloud_leftovers() if urls is not None else None
     sources, sources_error = _read_sources(ip)
     preset_count, presets_error = _read_preset_count(ip)
@@ -312,6 +353,7 @@ def speaker_state(ip: str) -> SpeakerState:
         telnet_error=telnet_error, registry=_read_registry(urls, leftovers),
         sources=sources, sources_error=sources_error, preset_count=preset_count,
         presets_error=presets_error,
+        expected=None if service is None else service_urls(service),
         # Read from the speaker's own Date header, so this works on a box whose SSH is closed - the
         # one place where a wrong clock is otherwise invisible and where nothing can repair it
         # remotely.
@@ -354,6 +396,7 @@ def main(argv: list[str] | None = None) -> int:
 
     data: dict[str, object] = {}
     targets = list(args.ip)
+    service: str | None = None
     if args.service:
         try:
             service = parse_service(args.service)
@@ -375,7 +418,7 @@ def main(argv: list[str] | None = None) -> int:
         if ip in seen:
             continue
         seen.append(ip)
-        states.append(speaker_state(ip))
+        states.append(speaker_state(ip, service))
     data["speakers"] = [state.to_json() for state in states]
     ok = bool(states) and all(s.verdict != SpeakerVerdict.NOT_ANSWERING for s in states)
     if not ok:

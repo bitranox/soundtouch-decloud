@@ -1,4 +1,5 @@
 """Tests for how a speaker's state is turned into one verdict and one sentence for the owner."""
+import dataclasses
 import json
 import threading
 from collections.abc import Iterator, Mapping
@@ -171,10 +172,11 @@ def test_the_registry_fault_ranks_below_migration_and_above_everything_else() ->
     assert F.classify(_state(registry_verdict_word="foreign", account="")) == F.SpeakerVerdict.REGISTRY_FOREIGN
 
 
-def test_an_unreadable_or_dns_mode_registry_leaves_the_verdict_alone() -> None:
-    """Not knowing is not a fault, and DNS mode names the Bose cloud on purpose."""
-    assert F.classify(_state(registry_verdict_word="unreadable")) == F.SpeakerVerdict.READY
+def test_a_dns_mode_registry_leaves_the_verdict_alone() -> None:
+    """DNS mode names the Bose cloud on purpose. (An unreadable registry is not ready: see
+    test_an_unreadable_registry_is_not_ready.)"""
     assert F.classify(_state(registry_verdict_word="dns-mode")) == F.SpeakerVerdict.READY
+    assert F.classify(_state(registry_verdict_word="unreadable")) == F.SpeakerVerdict.UNREADABLE
 
 
 def test_the_registry_advice_names_the_file_that_causes_it() -> None:
@@ -339,3 +341,57 @@ def test_discovery_keeps_the_device_objects_and_skips_anything_else(
 def test_parse_info_unescapes_the_speaker_name() -> None:
     raw = '<info deviceID="AABBCC0000A1"><name>Kitchen &amp; Dining</name></info>'
     assert F.parse_info(raw).name == "Kitchen & Dining"
+
+
+# --- a speaker is not ready on a read that never happened -----------------------------------
+
+
+def test_a_failed_telnet_read_is_not_ready() -> None:
+    """Port 17000 refused or reset: the service URLs were never read, so 'ready' claims nothing."""
+    state = dataclasses.replace(_state(), urls=None, cloud_leftovers=None, telnet_error="refused")
+    assert F.classify(state) == F.SpeakerVerdict.UNREADABLE
+
+
+def test_an_unreadable_registry_is_not_ready() -> None:
+    """The registry the speaker uses names where its radio comes from; not reading it is not ok."""
+    state = _state(registry=RegistryCheck(verdict=RegistryVerdict.UNREADABLE, error="timed out"))
+    assert F.classify(state) == F.SpeakerVerdict.UNREADABLE
+
+
+def test_a_closed_diagnostic_port_is_named_in_the_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_speaker(monkeypatch, "http://192.0.2.10:8000")
+
+    def port_open(_ip: str, port: int, timeout: float = 3.0) -> bool:
+        return port != TELNET_PORT
+    monkeypatch.setattr(F, "port_open", port_open)
+    state = F.speaker_state("192.0.2.31")
+    out = state.to_json()
+    assert out["verdict"] == "unreadable"
+    assert "17000" in str(out["telnet_error"])
+    assert "service URLs" in str(out["not_read"])
+
+
+def test_a_speaker_pointing_at_another_service_than_the_one_given_is_not_ready(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Migrated to an old local service: no cloud URL left and its sources still READY until the
+    next reboot, so only a comparison with the service given can tell."""
+    _fake_speaker(monkeypatch, "http://192.0.2.10:8000")
+    state = F.speaker_state("192.0.2.31", service="http://192.0.2.20:8000")
+    out = state.to_json()
+    assert out["verdict"] == "other-service"
+    assert "bmxRegistryUrl" in str(out["other_service"])
+
+
+def test_the_service_given_to_find_reaches_every_speaker(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    _fake_speaker(monkeypatch, "http://192.0.2.10:8000")
+
+    def get(url: str, timeout: float = 8.0) -> str:
+        if url.endswith("/api/setup/devices"):
+            return "[]"
+        return real_get(url, timeout)
+    real_get = F.http_get
+    monkeypatch.setattr(F, "http_get", get)
+    F.main(["--service", "http://192.0.2.20:8000", "--ip", "192.0.2.31"])
+    speaker = json.loads(capsys.readouterr().out)["data"]["speakers"][0]
+    assert speaker["verdict"] == "other-service"

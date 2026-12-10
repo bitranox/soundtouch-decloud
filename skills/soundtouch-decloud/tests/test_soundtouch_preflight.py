@@ -148,63 +148,6 @@ def test_with_uv_finding_no_new_enough_python_it_is_missing() -> None:
     assert "finds no Python >=3.11" in result.detail
 
 
-
-# --- the python3 the DHCP check runs on -----------------------------------------------------
-
-def _versions(python3: str) -> P.VersionFn:
-    """uv finds a 3.13; plain `python3` reports `python3`; everything else answers 1.2.3."""
-    def answer(argv: list[str]) -> str:
-        if argv[:3] == ["uv", "python", "find"]:
-            return "/opt/uv/python3.13/bin/python3"
-        if argv[0] == "python3":
-            return python3
-        return "1.2.3"
-    return answer
-
-
-def _dhcp_row(results: list[P.CheckResult]) -> P.CheckResult:
-    rows = [r for r in results if r.tool is P.Tool.PYTHON3]
-    assert len(rows) == 1, [r.tool for r in results]
-    return rows[0]
-
-
-def test_on_linux_an_old_python3_for_the_dhcp_check_fails_the_preflight() -> None:
-    """uv run gives the other scripts a new Python; the DHCP check runs as `sudo python3`."""
-    results = P.run_checks("debian", which=_which("uv", "python3", "docker"),
-                           version=_versions("3.10.12"))
-    row = _dhcp_row(results)
-    assert row.required is True and row.present is False
-    assert "3.10.12" in row.detail
-    assert "uv python find" in (row.install or "")
-    assert [r.tool for r in results if r.required and not r.present] == [P.Tool.PYTHON3]
-
-
-def test_on_linux_a_new_enough_python3_passes_the_dhcp_row() -> None:
-    results = P.run_checks("debian", which=_which("uv", "python3", "docker"),
-                           version=_versions("3.12.3"))
-    row = _dhcp_row(results)
-    assert row.present is True and "3.12.3" in row.detail
-
-
-def test_on_linux_no_python3_on_path_is_reported_missing() -> None:
-    results = P.run_checks("fedora", which=_which("uv", "docker"), version=_versions(""))
-    row = _dhcp_row(results)
-    assert row.present is False
-
-
-@pytest.mark.parametrize("system", ["windows", "macos"])
-def test_off_linux_there_is_no_dhcp_row(system: str) -> None:
-    """The DHCP check runs on Linux only."""
-    results = P.run_checks(system, which=_which("uv", "python3", "docker"), version=_versions("3.9.2"))
-    assert P.Tool.PYTHON3 not in [r.tool for r in results]
-
-
-def test_without_uv_the_python_row_already_judges_this_python3() -> None:
-    """Without uv the interpreter running this file is the one judged, so a second row would
-    report the same thing twice."""
-    results = P.run_checks("debian", which=_which("python3"), version=_versions("3.10.12"))
-    assert P.Tool.PYTHON3 not in [r.tool for r in results]
-
 # --- the whole run --------------------------------------------------------------------------
 
 def test_nothing_installed_names_every_required_tool():
@@ -214,8 +157,7 @@ def test_nothing_installed_names_every_required_tool():
 
 
 def test_pytest_absent_does_not_make_the_run_fail():
-    results = P.run_checks("debian", which=_which("uv", "python3", "docker"),
-                           version=_versions("3.12.3"))
+    results = P.run_checks("debian", which=_which("uv", "docker"), version=_version)
     assert [r.tool for r in results if r.required and not r.present] == []
 
 
@@ -262,14 +204,15 @@ def test_every_version_reported_comes_from_the_injected_seam():
     detail is the injected sentinel catches that directly - a half-forwarded seam reports the real
     machine's version string here, or an empty one, and neither is the sentinel.
     """
-    results = P.run_checks("debian", which=_which("uv", "python3", "docker", "pytest"),
+    results = P.run_checks("debian", which=_which("uv", "docker", "pytest"),
                            version=lambda _argv: "INJECTED")
-    assert [r.tool for r in results] == [P.Tool.PYTHON, P.Tool.PYTHON3, P.Tool.UV, P.Tool.DOCKER,
-                                         P.Tool.COMPOSE, P.Tool.PYTEST]
+    assert [r.tool for r in results] == [P.Tool.PYTHON, P.Tool.UV, P.Tool.DOCKER, P.Tool.COMPOSE,
+                                         P.Tool.PYTEST]
     for result in results:
+        if result.tool is P.Tool.PYTHON:
+            continue                      # read from the interpreter, not from a subprocess
         assert "INJECTED" in result.detail, result
-        # python3's answer must be a version number to pass, and "INJECTED" is none.
-        assert result.present is (result.tool is not P.Tool.PYTHON3), result
+        assert result.present is True, result
 
 
 # --- the output records ---------------------------------------------------------------------

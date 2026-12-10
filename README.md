@@ -58,8 +58,8 @@ then prove it by listening rather than by counting.
 
 If you would rather see the prerequisite check before installing anything, clone this repo and run
 it directly. It needs nothing but Python 3.9 or newer, because `uv` is one of the things it looks
-for, and it says so when the Python the other scripts will run on is older than the 3.11 they need:
-the one `uv run` picks, and on Linux also the plain `python3` the DHCP range check runs on:
+for, and it says so when the Python the other scripts will run on (with `uv` installed, the one
+`uv python find ">=3.11"` names) is older than the 3.11 they need:
 
 ```bash
 python3 skills/soundtouch-decloud/scripts/soundtouch_preflight.py

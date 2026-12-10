@@ -66,11 +66,8 @@ it most.
 It reports Python, `uv`, Docker and the compose plugin on separate lines, each with a per-platform
 install instruction when it is missing, and exits 1 if anything required is absent. It starts on
 Python 3.9 or newer, so it can also report a Python older than the 3.11 the other scripts need:
-without `uv` it judges the `python3` running it; with `uv` on PATH it judges the Python `uv run`
-will give the other scripts, and on Linux adds a `python3` row for the DHCP check (phase 2), which
-runs as `sudo python3` and not under `uv`. When that `python3` row is the only one missing, nothing
-has to be installed: its `install` line runs the DHCP check on uv's Python instead, and the router's
-DHCP page answers the same question, so go on (the exit stays 1 for that row). Docker and
+with `uv` on PATH it judges the Python `uv python find ">=3.11"` names, which is the one `uv run`
+and the DHCP check both start; without `uv`, the `python3` running it. Docker and
 compose are separate because having the engine without the plugin is common, and the fix is a
 different package. `pytest` is reported and never required: it is for people changing the skill,
 not using it.
@@ -109,15 +106,12 @@ Use the Read tool to load the file for the phase you are in. Do not answer from 
 Run with `uv run scripts/<name>.py`, with two exceptions. `soundtouch_preflight.py` is run as
 `python3 scripts/soundtouch_preflight.py`, because `uv` is one of the things it checks for and a
 checker that needs the missing tool is no checker at all. `soundtouch_dhcp.py` is run as
-`sudo python3 scripts/soundtouch_dhcp.py`, because it needs root and root's PATH often has no `uv`.
+`sudo "$(uv python find '>=3.11')" scripts/soundtouch_dhcp.py`, because it needs root and root's
+PATH often has no `uv`: the `$(...)` runs as you, before `sudo`, and names a Python 3.11 or newer.
 
 Each script declares `requires-python = ">=3.11"` in its inline metadata, so `uv run` gives it a new
 enough Python (fetching one if none is installed) whatever `python3` is; the preflight reports the
-Python `uv run` will use. The two run with `python3` get no such help: the preflight starts on 3.9
-so that it can report the rest, and the DHCP check needs a `python3` of 3.11 or newer, which the
-preflight's `python3` row checks on Linux. On an older one the DHCP check answers with an envelope
-(exit 2) naming the line that runs it on uv's Python: `sudo "$(uv python find '>=3.11')"` in place
-of `sudo python3`. Each prints a JSON envelope; exit 0 yes, 1 no, 2 error. Anything that CHANGES a speaker requires
+Python `uv run` will use, which is also the one the DHCP line starts. Each prints a JSON envelope; exit 0 yes, 1 no, 2 error. Anything that CHANGES a speaker requires
 `--confirm`, so the read half is always safe to run.
 
 | Script                    | Use it to                                                                                                                                                                           |

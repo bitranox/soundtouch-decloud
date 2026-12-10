@@ -4,11 +4,8 @@ Every probe here goes through a fake transport handed in at the seam the real UD
 the suite runs on every OS without root; the socket itself is exercised on a real LAN.
 """
 import json
-import shutil
 import socket
-import subprocess
 from collections.abc import Callable, Sequence
-from pathlib import Path
 
 import pytest
 
@@ -325,41 +322,3 @@ def test_ping_runs_before_the_neighbour_table_is_read(capsys: pytest.CaptureFixt
     assert [c[0] for c in calls] == ["ping", "ip"]
     assert "192.0.2.10" in calls[0]
     assert calls[1] == ["ip", "-4", "neigh", "show", "to", "192.0.2.10", "dev", "eth0"]
-
-
-# --- a python3 older than the scripts' floor --------------------------------------------------
-
-
-def test_the_python_floor_is_the_preflight_s() -> None:
-    import soundtouch_preflight as P
-    assert D.MIN_PYTHON == P.MIN_PYTHON
-
-
-def test_a_python_below_the_floor_is_named_with_the_line_that_works() -> None:
-    error = D.old_python_error((3, 10, 12))
-    assert error is not None
-    assert "3.10.12" in error and "3.11" in error
-    assert "uv python find" in error
-    assert D.old_python_error((3, 11, 0)) is None
-
-
-OLD_PYTHONS = [name for name in ("python3.9", "python3.10") if shutil.which(name)]
-
-
-@pytest.mark.skipif(not OLD_PYTHONS, reason="no Python 3.9 or 3.10 on PATH to run the script under")
-@pytest.mark.parametrize("interpreter", OLD_PYTHONS)
-def test_an_old_python3_gets_an_envelope_and_exit_2_not_a_traceback(
-        interpreter: str, tmp_path: Path) -> None:
-    """The documented line is `sudo python3 ...`, and Debian 11 / Ubuntu 22.04 ship 3.9 / 3.10.
-
-    A traceback exits 1, which this script's contract reads as "inside the pool, pick another".
-    """
-    script = Path(D.__file__).resolve()
-    real = Path(shutil.which(interpreter) or interpreter).resolve()
-    run = subprocess.run([str(real), str(script), "probe", "--address", "192.0.2.10", "--dev", "eth0"],
-                         capture_output=True, text=True, encoding="utf-8", errors="replace",
-                         timeout=60, check=False, cwd=tmp_path, env={"PATH": str(tmp_path)})
-    assert run.returncode == 2, run.stderr
-    body = json.loads(run.stdout)
-    assert body["ok"] is False and body["command"] == "probe"
-    assert "3.11" in body["data"]["error"]

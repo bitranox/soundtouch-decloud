@@ -737,6 +737,18 @@ def test_anything_but_scheme_host_and_port_is_refused(given: str) -> None:
 # --- a reply that is not HTTP is a SpeakerError on every path, never a traceback ---------------
 
 
+@pytest.mark.parametrize("call", [
+    lambda: C.http_get("http://[zz]/info", timeout=1.0),
+    lambda: C.http_get_any_status("http://[zz]/now_playing", timeout=1.0),
+    lambda: C.speaker_post("[zz]", "key", "<key/>", timeout=1.0),
+], ids=["http_get", "http_get_any_status", "speaker_post"])
+def test_an_address_urllib_cannot_parse_is_a_speaker_error(call: Callable[[], object]) -> None:
+    """urllib raises ValueError for a malformed IPv6 literal before it connects; a URL read off a
+    speaker or a registry can be one, and unmapped it ends a whole survey in a traceback."""
+    with pytest.raises(C.SpeakerError, match="zz"):
+        call()
+
+
 def test_http_get_maps_a_reply_that_is_not_http_to_a_speaker_error(
         speaker_answering_garbage: str) -> None:
     """http.client raises BadStatusLine, an HTTPException and not an OSError."""

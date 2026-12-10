@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+import soundtouch_core as C
 import soundtouch_find as F
 import soundtouch_onboard as O
 from soundtouch_core import (
@@ -511,3 +512,69 @@ def test_each_cause_of_an_unreadable_speaker_gets_its_own_advice() -> None:
     state = dataclasses.replace(_closed_17000(), presets_error="timed out", preset_count=None)
     advice = state.advice
     assert "17000" in advice and "90 seconds" in advice and "presets" in advice
+
+
+# --- a malformed URL on one speaker or in its registry does not end the survey (R8-8, R1-6) ----
+
+HEALTHY_IP, ODD_IP = "192.0.2.31", "192.0.2.32"
+ODD_REGISTRY = "http://192.0.2.11:8000/bmx/registry/v1/services"
+
+
+def _getpdo(registry_url: str) -> str:
+    values = MIGRATED | {UrlField.BMX_REGISTRY.value: registry_url}
+    return ("CurrentSystemConfiguration {\n"
+            + "".join(f'  {field} {{\n    text: "{value}"\n  }}\n' for field, value in values.items())
+            + "}")
+
+
+def _survey_link(odd_registry_url: str, odd_registry_body: str) -> C.SpeakerLink:
+    """Two speakers: HEALTHY_IP fully set up, ODD_IP reading `odd_registry_url` as its registry.
+
+    Every URL the fake does not know goes to the REAL http_get, so a URL urllib cannot even parse
+    fails there exactly as it does on a LAN; it never gets as far as connecting.
+    """
+    registries = {MIGRATED[UrlField.BMX_REGISTRY.value]: _registry_body(SERVICE),
+                  ODD_REGISTRY: odd_registry_body}
+    speaker = {"/info": '<info deviceID="AABBCC0000A1"><name>Room1</name>'
+                        "<margeAccountUUID>1</margeAccountUUID></info>",
+               "/sources": "".join(f'<sourceItem source="{s}" status="READY" />' for s in READY_SOURCES),
+               "/presets": "<presets>" + '<preset id="1"><ContentItem location="/s" /></preset>' * 6
+                           + "</presets>"}
+
+    def get(url: str, /) -> str:
+        if url in registries:
+            return registries[url]
+        for path, body in speaker.items():
+            if url.endswith(f":{API_PORT}{path}"):
+                return body
+        return C.http_get(url)
+
+    def telnet(ip: str, cmds: list[str]) -> list[TelnetReply]:
+        registry_url = odd_registry_url if ip == ODD_IP else MIGRATED[UrlField.BMX_REGISTRY.value]
+        return [TelnetReply(cmd=cmds[0], reply=_getpdo(registry_url), complete=True)]
+
+    def no_post(_ip: str, _path: str, _body: str) -> None:
+        raise AssertionError("find never writes")
+
+    def port_open(_ip: str, _port: int, /, timeout: float = 3.0) -> bool:
+        return True
+
+    return C.SpeakerLink(get=get, get_any_status=get, post=no_post, telnet=telnet,
+                         port_open=port_open, date_header=lambda _ip: None)
+
+
+@pytest.mark.parametrize(("odd_registry_url", "odd_body", "speaker_verdict", "registry_verdict"), [
+    ("http://[zz]/bmx/registry/v1/services", "", "unreadable", "unreadable"),
+    (ODD_REGISTRY, _registry_body("http://a:abc"), "registry-foreign", "foreign"),
+    (ODD_REGISTRY, _registry_body("http://[zz]"), "registry-foreign", "foreign"),
+], ids=["registry-url-bad-ipv6", "advertised-port-not-a-number", "advertised-bad-ipv6"])
+def test_a_malformed_url_ends_in_an_envelope_and_the_other_speakers_are_still_reported(
+        odd_registry_url: str, odd_body: str, speaker_verdict: str, registry_verdict: str,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    rc = F.run(["--ip", HEALTHY_IP, "--ip", ODD_IP], link=_survey_link(odd_registry_url, odd_body))
+    out = json.loads(capsys.readouterr().out)
+    speakers = {s["ip"]: s for s in out["data"]["speakers"]}
+    assert rc == 0 and out["ok"] is True
+    assert speakers[HEALTHY_IP]["verdict"] == "ready"
+    assert speakers[ODD_IP]["verdict"] == speaker_verdict
+    assert speakers[ODD_IP]["registry"]["verdict"] == registry_verdict

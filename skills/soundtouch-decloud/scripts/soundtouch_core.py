@@ -670,15 +670,23 @@ def relativize_plan(raw: str) -> list[RelativizeStep]:
     return plan
 
 
-def _origin(url: str) -> str:
-    """scheme://host:port with the default port spelled out, so equal addresses compare equal."""
-    parts = urllib.parse.urlsplit(url.strip())
-    port = parts.port or {"http": 80, "https": 443}.get(parts.scheme, 0)
+def _origin(url: str) -> str | None:
+    """scheme://host:port with the default port spelled out, so equal addresses compare equal;
+    None for a URL urlsplit cannot read (a malformed IPv6 literal, a port that is not a number or
+    out of range), which no speaker can reach either."""
+    try:
+        parts = urllib.parse.urlsplit(url.strip())
+        port = parts.port or {"http": 80, "https": 443}.get(parts.scheme, 0)
+    except ValueError:
+        return None
     return f"{parts.scheme}://{(parts.hostname or '').lower()}:{port}"
 
 
 def _is_loopback(url: str) -> bool:
-    host = (urllib.parse.urlsplit(url.strip()).hostname or "").lower()
+    try:
+        host = (urllib.parse.urlsplit(url.strip()).hostname or "").lower()
+    except ValueError:
+        return False
     if host == "localhost":
         return True
     try:
@@ -711,6 +719,9 @@ def registry_verdict(service: str, body: str) -> RegistryCheck:
     """
     advertised = _advertised(body)
     expected = _origin(service)
+    if expected is None:
+        return RegistryCheck(verdict=RegistryVerdict.UNREADABLE,
+                             error=f"the registry address {service!r} is not a URL that can be read")
 
     def judged(verdict: RegistryVerdict, reason: str = "") -> RegistryCheck:
         return RegistryCheck(verdict=verdict, expected=expected, advertised=advertised, reason=reason)
@@ -726,6 +737,10 @@ def registry_verdict(service: str, body: str) -> RegistryCheck:
     origins = {_origin(url) for url in advertised.values()}
     if origins == {expected}:
         return judged(RegistryVerdict.OK)
+    if None in origins:
+        # A baseUrl that is not a URL is as wrong a place to send speakers as another host, and
+        # has the same cause and fix: the service's own server_url setting.
+        return judged(RegistryVerdict.FOREIGN, "the registry names an address that is not a valid URL")
     if all(is_cloud_location(url) for url in advertised.values()):
         return judged(RegistryVerdict.DNS_MODE)
     return judged(RegistryVerdict.FOREIGN)
@@ -985,9 +1000,11 @@ def http_get(url: str, timeout: float = 8.0) -> str:
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 - scheme checked above
             return resp.read().decode("utf-8", "replace")
-    except (OSError, http.client.HTTPException) as exc:
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         # A reply that is not HTTP at all (BadStatusLine, IncompleteRead) is an HTTPException, not
-        # an OSError; unmapped, it ends a command in a traceback rather than an envelope.
+        # an OSError, and a URL urllib cannot parse (a malformed IPv6 literal, read off a speaker
+        # or a registry) is a ValueError; unmapped, either ends a command in a traceback rather
+        # than an envelope.
         raise SpeakerError(f"{url}: {exc}") from exc
 
 
@@ -1007,8 +1024,9 @@ def http_get_any_status(url: str, timeout: float = 8.0) -> str:
     except urllib.error.HTTPError as exc:
         with exc:
             return exc.read().decode("utf-8", "replace")
-    except (OSError, http.client.HTTPException) as exc:
-        # HTTPException covers a reply http.client cannot parse, which is not an OSError.
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        # HTTPException covers a reply http.client cannot parse, which is not an OSError;
+        # ValueError a URL urllib cannot parse.
         raise SpeakerError(f"{url}: {exc}") from exc
 
 
@@ -1062,11 +1080,13 @@ def speaker_post(ip: str, path: str, body: str, timeout: float = 15.0) -> None:
     """POST to the speaker's API port; every failure, a reply that is not HTTP included, is a
     SpeakerError like a failed read, so a command answers it with an envelope."""
     url = f"http://{ip}:{API_PORT}/{path}"
-    req = urllib.request.Request(url, data=body.encode(), method="POST")
     try:
+        # Built inside the try: Request parses the URL, so a malformed address raises here.
+        req = urllib.request.Request(url, data=body.encode(), method="POST")
         with urllib.request.urlopen(req, timeout=timeout):  # noqa: S310 - fixed http URL built above
             pass
-    except (OSError, http.client.HTTPException) as exc:
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        # ValueError: an address urllib cannot parse, as in http_get.
         raise SpeakerError(f"{url}: {exc}") from exc
 
 

@@ -7,7 +7,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 import soundtouch_onboard as O
-from soundtouch_core import API_PORT, ServiceUrls, TelnetReply, UrlField, json_object
+from soundtouch_core import (API_PORT, ServiceUrls, TelnetReply, UrlField, http_date_header,
+                             json_object, port_open, telnet_run)
 
 LOCAL = {UrlField.MARGE: "http://192.0.2.10:8000",
          UrlField.STATS: "http://192.0.2.10:8000",
@@ -712,3 +713,69 @@ def test_state_still_reads_against_a_loopback_service_address(
                        "http://127.0.0.1:8000", "state")
     assert "error" not in out["data"], out
     assert rc == 1 and "not_as_written" in out["data"]
+
+
+# --- the wake poll reads through a failed read; a key is always released (R3-5) ----------------
+
+_STANDBY_XML = '<nowPlaying source="STANDBY"></nowPlaying>'
+_AWAKE_XML = ('<nowPlaying source="LOCAL_INTERNET_RADIO"><itemName>X</itemName>'
+              "<playStatus>PLAY_STATE</playStatus></nowPlaying>")
+
+
+_PRESET_2_IS_X = ('<presets><preset id="2"><ContentItem source="LOCAL_INTERNET_RADIO" '
+                  'type="stationurl" location="/station?data=x"><itemName>X</itemName>'
+                  '</ContentItem></preset></presets>')
+
+
+def _play_link(readings: list[str | None], posts: list[str],
+               refuse: Callable[[str], bool] = lambda _body: False) -> O.SpeakerLink:
+    """A speaker whose /now_playing answers `readings` in turn (None: the read fails; the last one
+    repeats), whose button 2 stores "X", and whose /key records each post, refusing the ones
+    `refuse` names."""
+    def now_playing(_url: str, timeout: float = 8.0) -> str:
+        reading = readings.pop(0) if len(readings) > 1 else readings[0]
+        if reading is None:
+            raise O.SpeakerError("timed out")
+        return reading
+
+    def presets(_url: str, timeout: float = 8.0) -> str:
+        return _PRESET_2_IS_X
+
+    def post(_ip: str, _path: str, body: str) -> None:
+        posts.append(body)
+        if refuse(body):
+            raise O.SpeakerError("connection reset")
+
+    return O.SpeakerLink(get=presets, get_any_status=now_playing, post=post, telnet=telnet_run,
+                         port_open=port_open, date_header=http_date_header)
+
+
+_PLAY = ["--ip", "192.0.2.31", "play", "--preset", "2", "--expect", "X", "--confirm",
+         "--wait", "1"]
+
+
+def test_one_failed_read_while_waking_does_not_end_the_play(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """The wake poll is a bounded wait: a read that fails means "not awake yet", as in
+    _watch_play, not an error that ends the run before the preset is pressed."""
+    monkeypatch.setattr(O.time, "sleep", _no_sleep)
+    # stuck check, wake check, poll (fails), poll (awake), then every later read awake
+    readings: list[str | None] = [_STANDBY_XML, _STANDBY_XML, None, _AWAKE_XML]
+    posts: list[str] = []
+    rc = O.run(_PLAY, link=_play_link(readings, posts))
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0, out
+    assert [body.split(">")[1].split("<")[0] for body in posts] == [
+        "POWER", "POWER", "PRESET_2", "PRESET_2"]
+
+
+def test_a_key_whose_press_post_fails_is_still_released(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """The press may have reached the speaker although its reply did not come back."""
+    monkeypatch.setattr(O.time, "sleep", _no_sleep)
+    posts: list[str] = []
+    link = _play_link([_AWAKE_XML], posts, refuse=lambda body: 'state="press"' in body)
+    rc = O.run(_PLAY, link=link)
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["ok"] is False and "connection reset" in out["data"]["error"]
+    assert ['state="release"' in body for body in posts] == [False, True]

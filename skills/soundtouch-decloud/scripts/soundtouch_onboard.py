@@ -244,9 +244,17 @@ def _post(ip: str, path: str, body: str) -> None:
 
 
 def _key(ip: str, name: str, *, link: SpeakerLink) -> None:
-    for state in KeyState:
-        link.post(ip, "key", f'<key state="{state}" sender="Gabbo">{name}</key>')
-        time.sleep(0.4)
+    """Press and release a key. The release is sent even when the press post fails: the press can
+    have reached the speaker although its reply did not come back, and a key left down stays down."""
+    try:
+        _key_state(ip, name, KeyState.PRESS, link)
+    finally:
+        _key_state(ip, name, KeyState.RELEASE, link)
+
+
+def _key_state(ip: str, name: str, state: KeyState, link: SpeakerLink) -> None:
+    link.post(ip, "key", f'<key state="{state}" sender="Gabbo">{name}</key>')
+    time.sleep(0.4)
 
 
 def _read_now_playing(ip: str, link: SpeakerLink) -> NowPlaying:
@@ -272,9 +280,18 @@ def _wake(ip: str, link: SpeakerLink, limit: float = 20.0) -> None:
         return
     _key(ip, Key.POWER, link=link)
     deadline = time.monotonic() + limit
-    while time.monotonic() < deadline and _read_now_playing(ip, link).is_standby:
+    while time.monotonic() < deadline and not _reads_awake(ip, link):
         time.sleep(1)
     time.sleep(3)
+
+
+def _reads_awake(ip: str, link: SpeakerLink) -> bool:
+    """One poll of the wake wait. A failed read is "not awake yet": the wait is bounded, and a
+    speaker coming out of standby can miss a read, as in _watch_play."""
+    try:
+        return not _read_now_playing(ip, link).is_standby
+    except SpeakerError:
+        return False
 
 
 def build_parser() -> argparse.ArgumentParser:

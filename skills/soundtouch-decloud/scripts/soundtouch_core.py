@@ -117,7 +117,6 @@ class StreamKind(StrEnum):
     UNREADABLE = "unreadable"
 
 
-URL_FIELDS = tuple(UrlField)
 CLOUD_MARKERS = ("bose.com", "bose.io", "bosecm.com")
 RADIO_SOURCES = tuple(RadioSource)
 # The legacy host-bound playback form. READ, because speakers keep what was stored and some of
@@ -151,14 +150,14 @@ __all__ = [
     "ClockVerdict", "StreamKind",
     "ServiceUrls", "MigrationVerdict", "RadioSources", "TelnetReply", "RegistryCheck", "ClockState", "PresetItem",
     "Presets", "PresetEntry", "RelativizeStep",
-    "URL_FIELDS", "RADIO_SOURCES",
+    "RADIO_SOURCES",
     "parse_urls", "parse_sources", "service_urls", "parse_service", "parse_speaker_ip",
     "canonical_host",
     "speakers_cannot_reach", "LOOPBACK_HINT",
     "build_url_commands", "build_enable_ssh_commands", "SSH_INJECT", "orion_location", "ORION_PATH",
     "ORION_BASE_PATH", "ORION_STATION_PATH", "relative_orion_location", "relativize_plan",
     "registry_verdict",
-    "PLAYBACK_PATH", "decode_playback_location", "slots_to_write", "missing_streams",
+    "PLAYBACK_PATH", "decode_playback_location", "slots_to_write",
     "parse_presets", "port_open", "telnet_run", "http_get", "http_get_any_status",
     "open_http", "read_capped", "MAX_BODY_BYTES",
     "decode_cloud_location", "stream_url_from_location", "is_cloud_location", "harvest_presets",
@@ -961,11 +960,6 @@ def slots_to_write(presets: Presets, wanted: Sequence[PresetEntry]) -> list[Pres
     slots = presets.slots()
     return [p for p in wanted if not p.keep
             and stream_url_from_location(slots.get(p.button_number, "")) != p.location]
-
-
-def missing_streams(presets: Presets, wanted: Sequence[PresetEntry]) -> list[str]:
-    """Just the stream URLs from slots_to_write, for reporting."""
-    return [p.location for p in slots_to_write(presets, wanted)]
 
 
 def port_open(ip: str, port: int, timeout: float = 3.0) -> bool:

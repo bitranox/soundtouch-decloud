@@ -420,7 +420,7 @@ def test_slots_to_write_compares_by_stream_not_by_count():
     wanted = [PresetEntry(button_number=1, name="A", location="https://a.example.com/s"),
               PresetEntry(button_number=2, name="B", location="https://b.example.com/s")]
     have = _speaker_presets((1, "https://a.example.com/s"), (2, "https://old.example.com/s"))
-    assert C.missing_streams(C.parse_presets(have), wanted) == ["https://b.example.com/s"]
+    assert [p.location for p in C.slots_to_write(C.parse_presets(have), wanted)] == ["https://b.example.com/s"]
 
 
 def test_slots_to_write_is_empty_when_every_button_is_right():
@@ -432,7 +432,7 @@ def test_the_right_station_on_the_wrong_button_still_needs_writing():
     """Comparing streams alone calls this correct, so the button has to be part of the key."""
     wanted = [PresetEntry(button_number=1, name="A", location="https://a.example.com/s")]
     have = _speaker_presets((3, "https://a.example.com/s"))
-    assert C.missing_streams(C.parse_presets(have), wanted) == ["https://a.example.com/s"]
+    assert [p.location for p in C.slots_to_write(C.parse_presets(have), wanted)] == ["https://a.example.com/s"]
 
 
 def test_two_buttons_may_hold_the_same_station():
@@ -440,7 +440,7 @@ def test_two_buttons_may_hold_the_same_station():
     wanted = [PresetEntry(button_number=1, name="A", location="https://a.example.com/s"),
               PresetEntry(button_number=2, name="A", location="https://a.example.com/s")]
     have = _speaker_presets((1, "https://a.example.com/s"))
-    assert C.missing_streams(C.parse_presets(have), wanted) == ["https://a.example.com/s"]
+    assert [p.location for p in C.slots_to_write(C.parse_presets(have), wanted)] == ["https://a.example.com/s"]
 
 
 def test_parse_preset_slots_keys_by_button():

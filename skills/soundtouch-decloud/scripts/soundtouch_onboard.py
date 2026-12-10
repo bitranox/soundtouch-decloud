@@ -18,29 +18,29 @@ from __future__ import annotations
 
 import argparse
 import html
-import http.client
 import json
 import sys
 import time
-import urllib.request
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import assert_never
 
 try:
     from soundtouch_core import (API_PORT, SSH_PORT, RadioSources, ServiceUrls, SpeakerError,
-                                 build_enable_ssh_commands, build_url_commands, http_get,
-                                 http_get_any_status, parse_presets, parse_service,
-                                 parse_sources, parse_urls, port_open, service_urls, telnet_run)
+                                 SpeakerLink, build_enable_ssh_commands, build_url_commands,
+                                 http_date_header, http_get, http_get_any_status, parse_presets,
+                                 parse_service, parse_sources, parse_urls, port_open,
+                                 service_urls, speaker_post, telnet_run)
 except ModuleNotFoundError:  # pragma: no cover - direct execution from another directory
     sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
     from soundtouch_core import (API_PORT, SSH_PORT, RadioSources, ServiceUrls, SpeakerError,
-                                 build_enable_ssh_commands, build_url_commands, http_get,
-                                 http_get_any_status, parse_presets, parse_service,
-                                 parse_sources, parse_urls, port_open, service_urls, telnet_run)
+                                 SpeakerLink, build_enable_ssh_commands, build_url_commands,
+                                 http_date_header, http_get, http_get_any_status, parse_presets,
+                                 parse_service, parse_sources, parse_urls, port_open,
+                                 service_urls, speaker_post, telnet_run)
 
 __all__ = ["Command", "MigrationVerdict", "NowPlaying", "build_parser", "migration_verdict",
-           "account_uuid", "wait_down", "wait_up", "wait_port", "main"]
+           "account_uuid", "wait_down", "wait_up", "wait_port", "main", "run"]
 
 # How long to keep asking for port 22 after the injection is written. The default form
 # only stores the value, so a unit that fires it at the next boot cannot answer inside any
@@ -178,10 +178,11 @@ class Options:
     preset: int
     expect: str
     wait: float
+    link: SpeakerLink
 
     @classmethod
-    def from_namespace(cls, ns: argparse.Namespace) -> Options:
-        return cls(ip=str(ns.ip), service=ns.service, command=Command(ns.cmd),
+    def from_namespace(cls, ns: argparse.Namespace, link: SpeakerLink) -> Options:
+        return cls(ip=str(ns.ip), service=ns.service, command=Command(ns.cmd), link=link,
                    confirm=bool(getattr(ns, "confirm", False)),
                    sources_wait=float(getattr(ns, "sources_wait", 0.0)),
                    full_config=bool(getattr(ns, "full_config", False)),
@@ -219,9 +220,16 @@ def parse_now_playing(raw: str) -> NowPlaying:
         setup_error=SETUP_ERROR in raw)
 
 
-def account_uuid(ip: str) -> str:
+def _link() -> SpeakerLink:
+    """The real calls, looked up by module name when a command runs."""
+    return SpeakerLink(get=http_get, get_any_status=http_get_any_status, post=_post,
+                       telnet=telnet_run, port_open=port_open, date_header=http_date_header)
+
+
+def account_uuid(ip: str, *, link: SpeakerLink | None = None) -> str:
     """The speaker's bound account, or "" - the precondition for the SSH injection."""
-    return parse_account_uuid(http_get(f"http://{ip}:{API_PORT}/info"))
+    link = _link() if link is None else link
+    return parse_account_uuid(link.get(f"http://{ip}:{API_PORT}/info"))
 
 
 def migration_verdict(urls: ServiceUrls, service: str | None = None) -> MigrationVerdict:
@@ -229,38 +237,41 @@ def migration_verdict(urls: ServiceUrls, service: str | None = None) -> Migratio
     return MigrationVerdict(urls, None if service is None else service_urls(service))
 
 
-def wait_down(ip: str, limit: float = 60.0) -> float | None:
+def wait_down(ip: str, limit: float = 60.0, *, link: SpeakerLink | None = None) -> float | None:
     """Prove the speaker actually went down.
 
     A wait that only checks for "back up" reports success instantly when the reboot never happened,
     which is the case worth catching.
     """
+    link = _link() if link is None else link
     start = time.monotonic()
     while time.monotonic() - start < limit:
-        if not port_open(ip, API_PORT, timeout=2):
+        if not link.port_open(ip, API_PORT, timeout=2):
             return round(time.monotonic() - start, 1)
         time.sleep(2)
     return None
 
 
-def wait_up(ip: str, limit: float = 180.0) -> float | None:
+def wait_up(ip: str, limit: float = 180.0, *, link: SpeakerLink | None = None) -> float | None:
+    link = _link() if link is None else link
     start = time.monotonic()
     while time.monotonic() - start < limit:
-        if port_open(ip, API_PORT, timeout=2):
+        if link.port_open(ip, API_PORT, timeout=2):
             return round(time.monotonic() - start, 1)
         time.sleep(3)
     return None
 
 
-def wait_port(ip: str, port: int, limit: float) -> float | None:
+def wait_port(ip: str, port: int, limit: float, *, link: SpeakerLink | None = None) -> float | None:
     """How long until this port accepts, or None inside the limit.
 
     Polled rather than read once because readiness is per-port: sshd starts after the API port
     answers, so a single immediate reading reports a slow start as a refusal.
     """
+    link = _link() if link is None else link
     start = time.monotonic()
     while time.monotonic() - start < limit:
-        if port_open(ip, port, timeout=2):
+        if link.port_open(ip, port, timeout=2):
             return round(time.monotonic() - start, 1)
         time.sleep(3)
     return None
@@ -269,45 +280,39 @@ def wait_port(ip: str, port: int, limit: float) -> float | None:
 def _post(ip: str, path: str, body: str) -> None:
     """POST to the speaker; a refusal is a SpeakerError like every failed read, so `main` answers
     it with an envelope instead of a traceback."""
-    url = f"http://{ip}:{API_PORT}/{path}"
-    req = urllib.request.Request(url, data=body.encode(), method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=15):  # noqa: S310 - fixed http URL built above
-            pass
-    except (OSError, http.client.HTTPException) as exc:
-        raise SpeakerError(f"{url}: {exc}") from exc
+    speaker_post(ip, path, body)
 
 
-def _key(ip: str, name: str) -> None:
+def _key(ip: str, name: str, *, link: SpeakerLink) -> None:
     for state in KeyState:
-        _post(ip, "key", f'<key state="{state}" sender="Gabbo">{name}</key>')
+        link.post(ip, "key", f'<key state="{state}" sender="Gabbo">{name}</key>')
         time.sleep(0.4)
 
 
-def _read_now_playing(ip: str) -> NowPlaying:
+def _read_now_playing(ip: str, link: SpeakerLink) -> NowPlaying:
     # Status-blind on purpose: a speaker stuck in setup sends its diagnosis with status 500.
-    return parse_now_playing(http_get_any_status(f"http://{ip}:{API_PORT}/now_playing"))
+    return parse_now_playing(link.get_any_status(f"http://{ip}:{API_PORT}/now_playing"))
 
 
-def _volume(ip: str) -> int | None:
+def _volume(ip: str, link: SpeakerLink) -> int | None:
     """The speaker's current volume, or None if it could not be read."""
     try:
-        return parse_volume(http_get(f"http://{ip}:{API_PORT}/volume"))
+        return parse_volume(link.get(f"http://{ip}:{API_PORT}/volume"))
     except SpeakerError:
         return None
 
 
-def _wake(ip: str, limit: float = 20.0) -> None:
+def _wake(ip: str, link: SpeakerLink, limit: float = 20.0) -> None:
     """Take a speaker out of standby before a preset is pressed.
 
     A PRESET key pressed in standby only WAKES the speaker, onto whatever it played last, so a
     play proof run from standby measures the old station rather than the button it pressed.
     """
-    if not _read_now_playing(ip).is_standby:
+    if not _read_now_playing(ip, link).is_standby:
         return
-    _key(ip, Key.POWER)
+    _key(ip, Key.POWER, link=link)
     deadline = time.monotonic() + limit
-    while time.monotonic() < deadline and _read_now_playing(ip).is_standby:
+    while time.monotonic() < deadline and _read_now_playing(ip, link).is_standby:
         time.sleep(1)
     time.sleep(3)
 
@@ -356,14 +361,14 @@ def _emit(command: Command, ok: bool, data: dict[str, object], code: int = 1) ->
     return 0 if ok else code
 
 
-def _read_verdict(ip: str, service: str | None) -> MigrationVerdict:
-    reply = telnet_run(ip, ["getpdo CurrentSystemConfiguration"])[0]
+def _read_verdict(ip: str, service: str | None, link: SpeakerLink) -> MigrationVerdict:
+    reply = link.telnet(ip, ["getpdo CurrentSystemConfiguration"])[0]
     return migration_verdict(parse_urls(reply.reply), service)
 
 
 def _cmd_state(opts: Options) -> int:
-    verdict = _read_verdict(opts.ip, opts.service)
-    sources = parse_sources(http_get(f"http://{opts.ip}:{API_PORT}/sources"))
+    verdict = _read_verdict(opts.ip, opts.service, opts.link)
+    sources = parse_sources(opts.link.get(f"http://{opts.ip}:{API_PORT}/sources"))
     return _emit(opts.command, verdict.ok, {**verdict.to_json(), "sources": sources.to_json()})
 
 
@@ -375,8 +380,8 @@ def _cmd_migrate(opts: Options) -> int:
                      {"would_run": build_url_commands(opts.service),
                       "note": "re-run with --confirm. The speaker must be restarted "
                               "afterwards for the radio sources to mount."})
-    replies = telnet_run(opts.ip, build_url_commands(opts.service))
-    verdict = _read_verdict(opts.ip, opts.service)
+    replies = opts.link.telnet(opts.ip, build_url_commands(opts.service))
+    verdict = _read_verdict(opts.ip, opts.service, opts.link)
     truncated = [r.cmd for r in replies if not r.complete]
     return _emit(opts.command, verdict.ok and not truncated, {
         **verdict.to_json(),
@@ -392,9 +397,9 @@ def _cmd_enable_ssh(opts: Options) -> int:
     command = opts.command
     if not opts.service:
         return _emit(command, False, {"error": "--service is required for enable-ssh"}, code=2)
-    if port_open(opts.ip, SSH_PORT):
+    if opts.link.port_open(opts.ip, SSH_PORT):
         return _emit(command, True, {"note": "port 22 is already open; nothing to do"})
-    bound = account_uuid(opts.ip)
+    bound = account_uuid(opts.ip, link=opts.link)
     if not bound and not opts.assume_paired:
         return _emit(command, False, {"error": "this speaker has no account bound, so it never reads "
                                                "margeServerUrl and the injection would do nothing at "
@@ -411,10 +416,10 @@ def _cmd_enable_ssh(opts: Options) -> int:
                                       "note": "re-run with --confirm. This writes shell text into a "
                                               "live configuration value, which migrate must clean up "
                                               "afterwards."})
-    replies = telnet_run(opts.ip, commands)
+    replies = opts.link.telnet(opts.ip, commands)
     limit = SSH_WAIT_FULL if opts.full_config else SSH_WAIT_STORED
-    opened = (wait_up(opts.ip) is not None
-              and wait_port(opts.ip, SSH_PORT, limit) is not None)
+    opened = (wait_up(opts.ip, link=opts.link) is not None
+              and wait_port(opts.ip, SSH_PORT, limit, link=opts.link) is not None)
     # Visible in the envelope on purpose: a run that skipped the precondition must say
     # so, or a later reader cannot tell a bypassed check from a satisfied one.
     bypass: dict[str, object] = (
@@ -445,14 +450,14 @@ def _cmd_enable_ssh(opts: Options) -> int:
                                           "is still refused after that reboot."}, code=2)
 
 
-def _wait_for_sources(ip: str, limit: float) -> RadioSources:
+def _wait_for_sources(ip: str, limit: float, link: SpeakerLink) -> RadioSources:
     """Poll /sources until internet radio is ready (see RadioSources.radio_ready) or the limit
     passes; the last reading."""
     ready = RadioSources({})
     deadline = time.monotonic() + limit
     while time.monotonic() < deadline:
         try:
-            ready = parse_sources(http_get(f"http://{ip}:{API_PORT}/sources"))
+            ready = parse_sources(link.get(f"http://{ip}:{API_PORT}/sources"))
         except SpeakerError:
             time.sleep(5)
             continue
@@ -469,13 +474,13 @@ def _cmd_reboot(opts: Options) -> int:
                                               "be unavailable for about 80 seconds"})
     # Measured on two ST20s on 27.0.6: a reboot brought them back at volume 10, not the
     # owner's 41, so the volume is read first and put back once the sources are up.
-    volume_before = _volume(opts.ip)
-    telnet_run(opts.ip, ["sys reboot"])
-    down = wait_down(opts.ip)
+    volume_before = _volume(opts.ip, opts.link)
+    opts.link.telnet(opts.ip, ["sys reboot"])
+    down = wait_down(opts.ip, link=opts.link)
     if down is None:
         return _emit(command, False, {"error": "the speaker never went down, so the reboot did not "
                                                "happen"})
-    up = wait_up(opts.ip)
+    up = wait_up(opts.ip, link=opts.link)
     if up is None:
         return _emit(command, False, {"down_after_s": down, "up_after_s": None,
                                       "volume_before": volume_before,
@@ -484,15 +489,15 @@ def _cmd_reboot(opts: Options) -> int:
                                               "one: run soundtouch_find.py --service <service> to "
                                               "find it, then give it a DHCP reservation. Its volume "
                                               f"was {volume_before} before the reboot."})
-    ready = _wait_for_sources(opts.ip, opts.sources_wait)
-    volume_after = _volume(opts.ip)
+    ready = _wait_for_sources(opts.ip, opts.sources_wait, opts.link)
+    volume_after = _volume(opts.ip, opts.link)
     if volume_before is not None and volume_after != volume_before:
         try:
-            _post(opts.ip, "volume", f"<volume>{volume_before}</volume>")
+            opts.link.post(opts.ip, "volume", f"<volume>{volume_before}</volume>")
             time.sleep(1)
         except SpeakerError:
             pass
-        volume_after = _volume(opts.ip)
+        volume_after = _volume(opts.ip, opts.link)
     return _emit(command,
                  ready.radio_ready()
                  and (volume_before is None or volume_after == volume_before),
@@ -508,15 +513,15 @@ def _cmd_play(opts: Options) -> int:
                                                "Turn the volume down first."})
     # Checked before anything is pressed: a key press cannot play on a speaker stuck in setup, and
     # the run would otherwise end as a plain timeout that names nothing.
-    if _read_now_playing(opts.ip).is_stuck_in_setup:
+    if _read_now_playing(opts.ip, opts.link).is_stuck_in_setup:
         return _emit_stuck(opts, PlayWatch(states=(), item="-", stuck=True))
-    _wake(opts.ip)
+    _wake(opts.ip, opts.link)
     # Read after the wake and right before the press: a station already playing then is what the
     # speaker did before the button, so finding it again afterwards proves nothing by itself.
-    before = _read_now_playing(opts.ip)
-    proof = PlayProof(before=before, preset_name=_preset_name(opts.ip, opts.preset),
+    before = _read_now_playing(opts.ip, opts.link)
+    proof = PlayProof(before=before, preset_name=_preset_name(opts.ip, opts.preset, opts.link),
                       expect=opts.expect)
-    _key(opts.ip, preset_key(opts.preset))
+    _key(opts.ip, preset_key(opts.preset), link=opts.link)
     watch = _watch_play(opts, proof)
     if watch.stuck:
         return _emit_stuck(opts, watch)
@@ -572,10 +577,10 @@ class PlayProof:
         return None
 
 
-def _preset_name(ip: str, preset: int) -> str:
+def _preset_name(ip: str, preset: int, link: SpeakerLink) -> str:
     """The itemName the button stores, "" when it cannot be read or the slot carries none."""
     try:
-        item = parse_presets(http_get(f"http://{ip}:{API_PORT}/presets")).items.get(preset)
+        item = parse_presets(link.get(f"http://{ip}:{API_PORT}/presets")).items.get(preset)
     except SpeakerError:
         return ""
     return item.name if item is not None else ""
@@ -590,7 +595,7 @@ def _watch_play(opts: Options, proof: PlayProof) -> PlayWatch:
     deadline = time.monotonic() + opts.wait
     while time.monotonic() < deadline:
         try:
-            reading = _read_now_playing(opts.ip)
+            reading = _read_now_playing(opts.ip, opts.link)
         except SpeakerError:
             time.sleep(2)
             continue
@@ -616,7 +621,13 @@ def _emit_stuck(opts: Options, watch: PlayWatch) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    opts = Options.from_namespace(build_parser().parse_args(argv))
+    return run(argv)
+
+
+def run(argv: list[str] | None = None, *, link: SpeakerLink | None = None) -> int:
+    """main with every call to the speaker behind one SpeakerLink."""
+    opts = Options.from_namespace(build_parser().parse_args(argv),
+                                  _link() if link is None else link)
     if opts.service is not None:
         try:
             opts = replace(opts, service=parse_service(opts.service))

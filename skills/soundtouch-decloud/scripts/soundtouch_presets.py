@@ -39,16 +39,20 @@ from typing import Protocol
 
 try:
     from soundtouch_core import (API_PORT, PLAYBACK_PATH, ContentItemType, PresetEntry,
-                                 RadioSource, SpeakerError, StreamKind, classify_stream,
-                                 harvest_presets, http_get, orion_location, parse_presets,
+                                 RadioSource, SpeakerError, SpeakerLink, StreamKind,
+                                 classify_stream, harvest_presets, http_date_header, http_get,
+                                 orion_location, parse_presets, port_open, speaker_post,
+                                 telnet_run,
                                  parse_sources, playlist_targets, relative_orion_location,
                                  json_list, json_object, parse_service, relativize_plan,
                                  RelativizeStep, slots_to_write, stream_url_from_location)
 except ModuleNotFoundError:  # pragma: no cover - direct execution from another directory
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     from soundtouch_core import (API_PORT, PLAYBACK_PATH, ContentItemType, PresetEntry,
-                                 RadioSource, SpeakerError, StreamKind, classify_stream,
-                                 harvest_presets, http_get, orion_location, parse_presets,
+                                 RadioSource, SpeakerError, SpeakerLink, StreamKind,
+                                 classify_stream, harvest_presets, http_date_header, http_get,
+                                 orion_location, parse_presets, port_open, speaker_post,
+                                 telnet_run,
                                  parse_sources, playlist_targets, relative_orion_location,
                                  json_list, json_object, parse_service, relativize_plan,
                                  RelativizeStep, slots_to_write, stream_url_from_location)
@@ -273,14 +277,28 @@ def load_partial_template(path: str) -> list[TemplateRow]:
     return rows
 
 
-def radio_source_mounted(ip: str) -> bool:
+def _link() -> SpeakerLink:
+    """The real calls, looked up by module name when a command runs."""
+    return SpeakerLink(get=http_get, get_any_status=http_get, post=_post_to_speaker,
+                       telnet=telnet_run, port_open=port_open, date_header=http_date_header)
+
+
+def _post_to_speaker(ip: str, path: str, body: str) -> None:
+    """The one POST presets makes is storePreset, and `_post_preset` is where it goes."""
+    if path != "storePreset":
+        raise AssertionError(f"presets only writes storePreset, yet asked to POST {path} to {ip}")
+    _post_preset(ip, body)
+
+
+def radio_source_mounted(ip: str, *, link: SpeakerLink | None = None) -> bool:
     """Has the speaker mounted LOCAL_INTERNET_RADIO, the source every preset write lands in?
 
     Writing presets before it has is silently undone by the same boot-time wipe they are meant to
     survive, so a restore run must do nothing at all in that window.
     """
+    link = _link() if link is None else link
     try:
-        sources = parse_sources(http_get(f"http://{ip}:{API_PORT}/sources"))
+        sources = parse_sources(link.get(f"http://{ip}:{API_PORT}/sources"))
     except SpeakerError:
         return False
     return sources.is_ready(RadioSource.LOCAL_INTERNET_RADIO)
@@ -303,20 +321,15 @@ def _post_preset(ip: str, body: str) -> None:
 
     Every failure, a reply that is not HTTP included, is a SpeakerError like a failed read.
     """
-    url = f"http://{ip}:{API_PORT}/storePreset"
-    req = urllib.request.Request(url, data=body.encode(), method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=15):  # noqa: S310 - fixed http URL built above
-            pass
-    except (OSError, http.client.HTTPException) as exc:
-        raise SpeakerError(f"{url}: {exc}") from exc
+    speaker_post(ip, "storePreset", body)
 
 
-def _store(ip: str, entry: PresetEntry, *, service: str = "") -> None:
-    _post_preset(ip, f'<preset id="{entry.button_number}">{preset_xml(entry, service=service)}</preset>')
+def _store(ip: str, entry: PresetEntry, *, service: str = "", link: SpeakerLink) -> None:
+    link.post(ip, "storePreset",
+              f'<preset id="{entry.button_number}">{preset_xml(entry, service=service)}</preset>')
 
 
-def _backup(ip: str, outdir: str) -> Backup:
+def _backup(ip: str, outdir: str, link: SpeakerLink) -> Backup:
     """Save what the speaker reports now, one file per endpoint; a failed read is recorded, not raised."""
     out = pathlib.Path(outdir)
     out.mkdir(parents=True, exist_ok=True)
@@ -325,7 +338,7 @@ def _backup(ip: str, outdir: str) -> Backup:
     preset_count: int | None = None
     for endpoint in Endpoint:
         try:
-            body = http_get(f"http://{ip}:{API_PORT}/{endpoint}")
+            body = link.get(f"http://{ip}:{API_PORT}/{endpoint}")
         except SpeakerError as exc:
             files.append(BackupFile(endpoint, error=str(exc)))
             continue
@@ -482,7 +495,8 @@ def _validate(args: argparse.Namespace, emit: Emit) -> int:
                           "results": [c.to_json() for c in checked]})
 
 
-def _check_or_restore(args: argparse.Namespace, cmd: Command, emit: Emit) -> int:
+def _check_or_restore(args: argparse.Namespace, cmd: Command, emit: Emit,
+                      link: SpeakerLink) -> int:
     if cmd == Command.RESTORE and args.absolute and not args.service:
         return emit(False, {"error": "--absolute writes the service host into each preset, so it "
                                      "needs --service"}, code=2)
@@ -496,7 +510,7 @@ def _check_or_restore(args: argparse.Namespace, cmd: Command, emit: Emit) -> int
     except (OSError, ValueError) as exc:
         return emit(False, {"error": str(exc)}, code=2)
     try:
-        current = http_get(f"http://{args.ip}:{API_PORT}/presets")
+        current = link.get(f"http://{args.ip}:{API_PORT}/presets")
     except SpeakerError as exc:
         return emit(False, {"error": str(exc)}, code=2)
     todo = slots_to_write(parse_presets(current), wanted)
@@ -508,7 +522,7 @@ def _check_or_restore(args: argparse.Namespace, cmd: Command, emit: Emit) -> int
                                **_host_bound_report(current)})
     if not todo:
         return emit(True, {"wrote": 0, "note": "already correct", **_host_bound_report(current)})
-    if not radio_source_mounted(args.ip):
+    if not radio_source_mounted(args.ip, link=link):
         return emit(False, {"error": NOT_MOUNTED})
     if not args.confirm:
         return emit(False, {"would_write": len(todo),
@@ -516,21 +530,21 @@ def _check_or_restore(args: argparse.Namespace, cmd: Command, emit: Emit) -> int
                             "buttons": [p.button_number for p in todo],
                             "note": "re-run with --confirm to write these",
                             "sharing": SHARING_NOTE, **_host_bound_report(current)})
-    return _restore(args, todo, wanted, emit)
+    return _restore(args, todo, wanted, emit, link)
 
 
 def _restore(args: argparse.Namespace, todo: Sequence[PresetEntry], wanted: Sequence[PresetEntry],
-             emit: Emit) -> int:
+             emit: Emit, link: SpeakerLink) -> int:
     wrote: list[str] = []
     for entry in sorted(todo, key=lambda p: p.button_number):
         try:
-            _store(args.ip, entry, service=args.service if args.absolute else "")
+            _store(args.ip, entry, service=args.service if args.absolute else "", link=link)
             wrote.append(entry.name)
         except SpeakerError as exc:
             return emit(False, {"wrote": wrote, "error": f"{entry.name}: {exc}"}, code=2)
         time.sleep(0.5)
     try:
-        current = http_get(f"http://{args.ip}:{API_PORT}/presets")
+        current = link.get(f"http://{args.ip}:{API_PORT}/presets")
     except SpeakerError as exc:
         return emit(False, {"wrote": wrote, "error": f"written, but not read back: {exc}"}, code=2)
     after = slots_to_write(parse_presets(current), wanted)
@@ -539,6 +553,12 @@ def _restore(args: argparse.Namespace, todo: Sequence[PresetEntry], wanted: Sequ
 
 
 def main(argv: list[str] | None = None) -> int:
+    return run(argv)
+
+
+def run(argv: list[str] | None = None, *, link: SpeakerLink | None = None) -> int:
+    """main with every call to the speaker behind one SpeakerLink."""
+    link = _link() if link is None else link
     args = build_parser().parse_args(argv)
     cmd = Command(args.cmd)
 
@@ -552,15 +572,15 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == Command.VALIDATE:
         return _validate(args, emit)
     if cmd == Command.BACKUP:
-        saved = _backup(args.ip, args.outdir)
+        saved = _backup(args.ip, args.outdir, link)
         if not saved.presets_path:
             return emit(False, {"saved": saved.to_json(), "presets": None}, code=2)
         if not saved.preset_count:
             return emit(False, {"saved": saved.to_json(), "presets": 0, "next": NO_PRESETS_NEXT})
         return emit(True, {"saved": saved.to_json(), "presets": saved.preset_count})
     if cmd == Command.RELATIVIZE:
-        return _relativize(args.ip, args.outdir, confirm=args.confirm, emit=emit)
-    return _check_or_restore(args, cmd, emit)
+        return _relativize(args.ip, args.outdir, confirm=args.confirm, emit=emit, link=link)
+    return _check_or_restore(args, cmd, emit, link)
 
 
 def _host_bound_report(current: str) -> dict[str, object]:
@@ -580,7 +600,7 @@ def _host_bound_report(current: str) -> dict[str, object]:
                        f"relative form"}
 
 
-def _relativize(ip: str, outdir: str, *, confirm: bool, emit: Emit) -> int:
+def _relativize(ip: str, outdir: str, *, confirm: bool, emit: Emit, link: SpeakerLink) -> int:
     """Store every host-bound preset on this speaker again in the relative form.
 
     The same station, name, art and button; only the location loses its host, so the preset follows
@@ -588,7 +608,7 @@ def _relativize(ip: str, outdir: str, *, confirm: bool, emit: Emit) -> int:
     offers the same fix. Backed up first, and refused in the boot window like any other write.
     """
     try:
-        plan = relativize_plan(http_get(f"http://{ip}:{API_PORT}/presets"))
+        plan = relativize_plan(link.get(f"http://{ip}:{API_PORT}/presets"))
     except SpeakerError as exc:
         return emit(False, {"error": str(exc)}, code=2)
     buttons = [step.button for step in plan]
@@ -597,23 +617,23 @@ def _relativize(ip: str, outdir: str, *, confirm: bool, emit: Emit) -> int:
     if not confirm:
         return emit(False, {"would_rewrite": buttons, "note": "re-run with --confirm to write these",
                             "sharing": SHARING_NOTE})
-    if not radio_source_mounted(ip):
+    if not radio_source_mounted(ip, link=link):
         return emit(False, {"error": NOT_MOUNTED})
-    saved = _backup(ip, outdir)
+    saved = _backup(ip, outdir, link)
     if not saved.presets_path:
         return emit(False, {"error": "could not back the presets up first, so nothing was written",
                             "saved": saved.to_json()}, code=2)
     rewrote: list[int] = []
     for step in plan:
         try:
-            _post_preset(ip, step.body)
+            link.post(ip, "storePreset", step.body)
         except SpeakerError as exc:
             return emit(False, {"rewrote": rewrote, "error": f"button {step.button}: {exc}",
                                 "backup": saved.presets_path}, code=2)
         rewrote.append(step.button)
         time.sleep(0.5)
     try:
-        after = http_get(f"http://{ip}:{API_PORT}/presets")
+        after = link.get(f"http://{ip}:{API_PORT}/presets")
     except SpeakerError as exc:
         return emit(False, {"rewrote": rewrote, "error": f"written, but not read back: {exc}",
                             "backup": saved.presets_path}, code=2)

@@ -28,7 +28,7 @@ from enum import StrEnum
 try:
     from soundtouch_core import (API_PORT, SSH_PORT, TELNET_PORT, ClockState, ClockVerdict,
                                  RadioSource, RadioSources, RegistryCheck, RegistryVerdict,
-                                 ServiceUrls,
+                                 ServiceUrls, SpeakerLink,
                                  SpeakerError, UrlField, clock_state, http_date_header, http_get,
                                  parse_presets, parse_service, parse_sources, parse_urls,
                                  port_open, json_list, json_object, registry_verdict,
@@ -37,14 +37,14 @@ except ModuleNotFoundError:  # pragma: no cover - direct execution from another 
     sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
     from soundtouch_core import (API_PORT, SSH_PORT, TELNET_PORT, ClockState, ClockVerdict,
                                  RadioSource, RadioSources, RegistryCheck, RegistryVerdict,
-                                 ServiceUrls,
+                                 ServiceUrls, SpeakerLink,
                                  SpeakerError, UrlField, clock_state, http_date_header, http_get,
                                  parse_presets, parse_service, parse_sources, parse_urls,
                                  port_open, json_list, json_object, registry_verdict,
                                  service_urls, telnet_run)
 
 __all__ = ["DeviceInfo", "DiscoveredDevice", "SpeakerState", "SpeakerVerdict", "account_inferred",
-           "build_parser", "classify", "describe_state", "parse_info", "speaker_state", "main"]
+           "build_parser", "classify", "describe_state", "parse_info", "speaker_state", "main", "run"]
 
 ACCOUNT_INFERRED_NOTE = "radio READY although /info names no account"
 
@@ -297,75 +297,89 @@ def parse_info(raw: str) -> DeviceInfo:
     return DeviceInfo(name=name, device_id=device_id, account=account)
 
 
-def _read_info(ip: str) -> tuple[DeviceInfo | None, str | None]:
+def _link() -> SpeakerLink:
+    """The real calls, looked up by module name when a command runs."""
+    return SpeakerLink(get=http_get, get_any_status=http_get, post=_no_post, telnet=telnet_run,
+                       port_open=port_open, date_header=http_date_header)
+
+
+def _no_post(ip: str, path: str, body: str) -> None:
+    """find only reads; a POST from it is a defect, not a speaker answer."""
+    raise AssertionError(f"find never writes, yet asked to POST {path} to {ip}")
+
+
+def _read_info(ip: str, link: SpeakerLink) -> tuple[DeviceInfo | None, str | None]:
     try:
-        return parse_info(http_get(f"http://{ip}:{API_PORT}/info")), None
+        return parse_info(link.get(f"http://{ip}:{API_PORT}/info")), None
     except SpeakerError as exc:
         return None, str(exc)
 
 
-def _read_urls(ip: str) -> tuple[ServiceUrls | None, str | None]:
+def _read_urls(ip: str, link: SpeakerLink) -> tuple[ServiceUrls | None, str | None]:
     try:
-        return parse_urls(telnet_run(ip, ["getpdo CurrentSystemConfiguration"])[0].reply), None
+        return parse_urls(link.telnet(ip, ["getpdo CurrentSystemConfiguration"])[0].reply), None
     except SpeakerError as exc:
         return None, str(exc)
 
 
-def _read_registry(urls: ServiceUrls | None, leftovers: ServiceUrls | None) -> RegistryCheck | None:
+def _read_registry(urls: ServiceUrls | None, leftovers: ServiceUrls | None,
+                   link: SpeakerLink) -> RegistryCheck | None:
     registry_url = urls.get(UrlField.BMX_REGISTRY) if urls is not None else ""
     if not registry_url or leftovers:
         return None
     # The registry THIS speaker reads, not the one the operator thinks it reads: the two differ
     # exactly when something is wrong.
     try:
-        return registry_verdict(registry_url, http_get(registry_url))
+        return registry_verdict(registry_url, link.get(registry_url))
     except SpeakerError as exc:
         return RegistryCheck(verdict=RegistryVerdict.UNREADABLE, error=str(exc))
 
 
-def _read_sources(ip: str) -> tuple[RadioSources | None, str | None]:
+def _read_sources(ip: str, link: SpeakerLink) -> tuple[RadioSources | None, str | None]:
     try:
-        return parse_sources(http_get(f"http://{ip}:{API_PORT}/sources")), None
+        return parse_sources(link.get(f"http://{ip}:{API_PORT}/sources")), None
     except SpeakerError as exc:
         return None, str(exc)
 
 
-def _read_preset_count(ip: str) -> tuple[int | None, str | None]:
+def _read_preset_count(ip: str, link: SpeakerLink) -> tuple[int | None, str | None]:
     try:
-        return len(parse_presets(http_get(f"http://{ip}:{API_PORT}/presets")).locations), None
+        return len(parse_presets(link.get(f"http://{ip}:{API_PORT}/presets")).locations), None
     except SpeakerError as exc:
         return None, str(exc)
 
 
-def speaker_state(ip: str, service: str | None = None) -> SpeakerState:
+def speaker_state(ip: str, service: str | None = None,
+                  link: SpeakerLink | None = None) -> SpeakerState:
     """Everything worth knowing about one speaker, without changing anything.
 
     Given the service address, the speaker's URLs are also judged against the ones it asks for.
     """
-    ports = {port: port_open(ip, port) for port in PROBED_PORTS}
+    link = _link() if link is None else link
+    ports = {port: link.port_open(ip, port) for port in PROBED_PORTS}
     if not ports[API_PORT]:
         return SpeakerState(ip=ip, ports=ports)
-    info, info_error = _read_info(ip)
-    urls, telnet_error = (_read_urls(ip) if ports[TELNET_PORT] else
+    info, info_error = _read_info(ip, link)
+    urls, telnet_error = (_read_urls(ip, link) if ports[TELNET_PORT] else
                           (None, f"diagnostic port {TELNET_PORT} closed, so the service URLs "
                                  f"were not read"))
     leftovers = urls.cloud_leftovers() if urls is not None else None
-    sources, sources_error = _read_sources(ip)
-    preset_count, presets_error = _read_preset_count(ip)
+    sources, sources_error = _read_sources(ip, link)
+    preset_count, presets_error = _read_preset_count(ip, link)
     return SpeakerState(
         ip=ip, ports=ports, info=info, info_error=info_error, urls=urls, cloud_leftovers=leftovers,
-        telnet_error=telnet_error, registry=_read_registry(urls, leftovers),
+        telnet_error=telnet_error, registry=_read_registry(urls, leftovers, link),
         sources=sources, sources_error=sources_error, preset_count=preset_count,
         presets_error=presets_error,
         expected=None if service is None else service_urls(service),
         # Read from the speaker's own Date header, so this works on a box whose SSH is closed - the
         # one place where a wrong clock is otherwise invisible and where nothing can repair it
         # remotely.
-        clock=clock_state(http_date_header(ip)))
+        clock=clock_state(link.date_header(ip)))
 
 
-def _discover(service: str) -> list[DiscoveredDevice]:
-    body = http_get(f"{service.rstrip('/')}/api/setup/devices")
+def _discover(service: str, link: SpeakerLink) -> list[DiscoveredDevice]:
+    body = link.get(f"{service.rstrip('/')}/api/setup/devices")
     try:
         found = json.loads(body)
     except json.JSONDecodeError as exc:
@@ -393,6 +407,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    return run(argv)
+
+
+def run(argv: list[str] | None = None, *, link: SpeakerLink | None = None) -> int:
+    """main with every call to a speaker or the service behind one SpeakerLink."""
+    link = _link() if link is None else link
     parser = build_parser()
     args = parser.parse_args(argv)
     if not args.service and not args.ip:
@@ -409,7 +429,7 @@ def main(argv: list[str] | None = None) -> int:
                               "data": {"error": f"--service: {exc}"}}, indent=2))
             return 2
         try:
-            devices = _discover(service)
+            devices = _discover(service, link)
         except SpeakerError as exc:
             print(json.dumps({"ok": False, "command": "find", "data": {"error": str(exc)}}, indent=2))
             return 2
@@ -422,7 +442,7 @@ def main(argv: list[str] | None = None) -> int:
         if ip in seen:
             continue
         seen.append(ip)
-        states.append(speaker_state(ip, service))
+        states.append(speaker_state(ip, service, link))
     data["speakers"] = [state.to_json() for state in states]
     ok = bool(states) and all(s.verdict != SpeakerVerdict.NOT_ANSWERING for s in states)
     if not ok:

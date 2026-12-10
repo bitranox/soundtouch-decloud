@@ -118,11 +118,11 @@ def _no_sleep(_s: float) -> None:
     return None
 
 
-def _no_account(_ip: str) -> str:
+def _no_account(_ip: str, **_k: object) -> str:
     return ""
 
 
-def _account_4376872(_ip: str) -> str:
+def _account_4376872(_ip: str, **_k: object) -> str:
     return "4376872"
 
 

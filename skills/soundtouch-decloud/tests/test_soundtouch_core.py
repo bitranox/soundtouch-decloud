@@ -5,6 +5,7 @@ written against the payload shape the speaker actually returns rather than a tid
 """
 import base64
 import contextlib
+import dataclasses
 import json
 import socket
 import threading
@@ -749,36 +750,39 @@ def _awake(_url: str, timeout: float = 8.0) -> str:
             "<playStatus>PLAY_STATE</playStatus></nowPlaying>")
 
 
+def _link(**changes: object) -> C.SpeakerLink:
+    """The real calls, with the named ones replaced: the seam every script's run() takes."""
+    real = C.SpeakerLink(get=C.http_get, get_any_status=C.http_get_any_status,
+                         post=C.speaker_post, telnet=C.telnet_run, port_open=C.port_open,
+                         date_header=C.http_date_header)
+    return dataclasses.replace(real, **changes)  # pyright: ignore[reportArgumentType]
+
+
 def test_play_answers_a_key_post_that_gets_no_http_reply_with_an_envelope(
-        speaker_answering_garbage: str, capsys: pytest.CaptureFixture[str],
-        monkeypatch: pytest.MonkeyPatch) -> None:
+        speaker_answering_garbage: str, capsys: pytest.CaptureFixture[str]) -> None:
     """The key press is onboard's POST; a reply that is not HTTP there ended in a traceback."""
-    monkeypatch.setattr(O, "http_get_any_status", _awake)
-    rc = O.main(["--ip", speaker_answering_garbage, "play", "--expect", "Y", "--confirm",
-                 "--wait", "1"])
+    rc = O.run(["--ip", speaker_answering_garbage, "play", "--expect", "Y", "--confirm",
+                "--wait", "1"], link=_link(get_any_status=_awake))
     out = json.loads(capsys.readouterr().out)
     assert rc == 2 and out["ok"] is False and "/key" in out["data"]["error"]
 
 
-def _no_presets(_url: str, timeout: float = 8.0) -> str:
+def _empty_and_mounted(url: str, timeout: float = 8.0) -> str:
+    """No presets yet, and the radio source a preset lands in is mounted."""
+    if url.endswith("/sources"):
+        return '<sourceItem source="LOCAL_INTERNET_RADIO" status="READY" />'
     return "<presets></presets>"
-
-
-def _mounted(_ip: str) -> bool:
-    return True
 
 
 def test_restore_answers_a_reply_that_is_not_http_with_an_envelope(
         speaker_answering_garbage: str, tmp_path: Path,
-        capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        capsys: pytest.CaptureFixture[str]) -> None:
     """storePreset is the presets POST; a reply that is not HTTP there ended in a traceback."""
-    monkeypatch.setattr(P, "radio_source_mounted", _mounted)
     template = tmp_path / "t.json"
     template.write_text(json.dumps({"presets": [{"buttonNumber": 1, "name": "A",
                                                  "location": "https://a.example/s"}]}),
                         encoding="utf-8")
-    monkeypatch.setattr(P, "http_get", _no_presets)
-    rc = P.main(["restore", "--ip", speaker_answering_garbage, "--template", str(template),
-                 "--confirm"])
+    rc = P.run(["restore", "--ip", speaker_answering_garbage, "--template", str(template),
+                "--confirm"], link=_link(get=_empty_and_mounted))
     out = json.loads(capsys.readouterr().out)
     assert rc == 2 and out["ok"] is False and "A:" in out["data"]["error"]

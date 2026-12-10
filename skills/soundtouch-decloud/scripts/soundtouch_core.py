@@ -162,6 +162,7 @@ __all__ = [
     "classify_stream", "playlist_targets", "PLAYLIST_TYPES",
     "http_date_header", "clock_state", "CLOCK_TOLERANCE_S",
     "SpeakerError", "json_object", "json_list", "PromptSocket", "read_to_prompt",
+    "speaker_post", "SpeakerLink", "HttpGet", "SpeakerPost", "TelnetRun", "PortOpen", "DateHeader",
 ]
 
 
@@ -965,6 +966,66 @@ def http_date_header(ip: str, timeout: float = 8.0) -> str | None:
     except (OSError, ValueError, http.client.HTTPException):
         # HTTPException covers a reply http.client cannot parse, which is not an OSError.
         return None
+
+
+def speaker_post(ip: str, path: str, body: str, timeout: float = 15.0) -> None:
+    """POST to the speaker's API port; every failure, a reply that is not HTTP included, is a
+    SpeakerError like a failed read, so a command answers it with an envelope."""
+    url = f"http://{ip}:{API_PORT}/{path}"
+    req = urllib.request.Request(url, data=body.encode(), method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout):  # noqa: S310 - fixed http URL built above
+            pass
+    except (OSError, http.client.HTTPException) as exc:
+        raise SpeakerError(f"{url}: {exc}") from exc
+
+
+class HttpGet(Protocol):
+    """`http_get` and `http_get_any_status`: GET a URL, return the body or raise SpeakerError."""
+
+    def __call__(self, url: str, /) -> str: ...
+
+
+class SpeakerPost(Protocol):
+    """`speaker_post`: POST a body to a path of the speaker's API port."""
+
+    def __call__(self, ip: str, path: str, body: str, /) -> None: ...
+
+
+class TelnetRun(Protocol):
+    """`telnet_run`: send commands to the diagnostic port and collect the replies."""
+
+    def __call__(self, ip: str, commands: list[str], /) -> list[TelnetReply]: ...
+
+
+class PortOpen(Protocol):
+    """`port_open`: does the port accept a connection?"""
+
+    def __call__(self, ip: str, port: int, /, timeout: float = 3.0) -> bool: ...
+
+
+class DateHeader(Protocol):
+    """`http_date_header`: the Date header the speaker's web server sends, or None."""
+
+    def __call__(self, ip: str, /) -> str | None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class SpeakerLink:
+    """Every call a script makes to a speaker or a service, as one value a caller hands in.
+
+    Each script's `run` takes one, the shape soundtouch_dhcp.run has for its socket and commands,
+    so a test can put a fake behind any single call and keep the real ones for the rest (a
+    loopback server on the diagnostic port behind the real `telnet_run`, say). `main` passes none,
+    and the script then builds one from its own module names when it runs.
+    """
+
+    get: HttpGet
+    get_any_status: HttpGet
+    post: SpeakerPost
+    telnet: TelnetRun
+    port_open: PortOpen
+    date_header: DateHeader
 
 
 def clock_state(header: str | None, now: float | None = None,

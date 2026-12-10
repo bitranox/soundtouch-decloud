@@ -112,7 +112,7 @@ class FakeBox:
         if path == "volume":
             self.volume = int(body.split(">", 1)[1].split("<", 1)[0])
 
-    def key(self, ip: str, name: str) -> None:
+    def key(self, ip: str, name: str, **_k: object) -> None:
         self.keys.append(name)
         if name == "POWER":
             self.source, self.station = "LOCAL_INTERNET_RADIO", "Last Station"
@@ -457,7 +457,7 @@ def test_play_matches_a_station_name_holding_an_ampersand(
     _box(monkeypatch, box)
     real_key = box.key
 
-    def key(ip: str, name: str) -> None:
+    def key(ip: str, name: str, **_k: object) -> None:
         real_key(ip, name)
         box.station = "Rock &amp; Roll"
     monkeypatch.setattr(O, "_key", key)
@@ -471,7 +471,7 @@ def test_play_matches_a_station_name_holding_an_ampersand(
 
 def _ignore_keys(monkeypatch: pytest.MonkeyPatch, box: FakeBox) -> None:
     """A press that reaches nothing: the key is recorded, the speaker plays on unchanged."""
-    def key(_ip: str, name: str) -> None:
+    def key(_ip: str, name: str, **_k: object) -> None:
         box.keys.append(name)
     monkeypatch.setattr(O, "_key", key)
 

@@ -501,3 +501,34 @@ def test_restore_without_absolute_still_takes_a_loopback_service(
     rc, data = _restore(monkeypatch, tmp_path, capsys, FakeSpeaker("https://old.example.com/gone"),
                         "--service", "http://127.0.0.1:8000", "--confirm")
     assert rc == 0, data
+
+
+# --- an empty backup is right for a speaker with no presets yet (R9-3) -------------------------
+
+
+def test_an_empty_backup_says_it_was_written_and_names_both_cases(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A factory-reset speaker has no presets; telling its owner to restore from an older backup
+    that never existed leaves phase 6 failing for ever."""
+    speaker = FakeSpeaker(ABSOLUTE)
+    def get(url: str, timeout: float = 8.0) -> str:
+        return EMPTY_PRESETS if url.endswith("/presets") else speaker.get(url, timeout)
+    monkeypatch.setattr(P, "http_get", get)
+    rc = P.main(["backup", "--ip", "192.0.2.31", "--outdir", str(tmp_path)])
+    out = json.loads(capsys.readouterr().out)
+    assert (rc, out["ok"]) == (1, False)
+    assert Path(out["data"]["saved"]["presets"]).read_text(encoding="utf-8") == EMPTY_PRESETS
+    nxt = out["data"]["next"]
+    assert "written" in nxt
+    assert "90 seconds" in nxt and "backup again" in nxt
+    assert "needs-presets" in nxt and "template" in nxt and "older backup" not in nxt
+
+
+def test_an_empty_harvest_names_both_cases(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    backup = tmp_path / "empty-presets.xml"
+    backup.write_text(EMPTY_PRESETS, encoding="utf-8")
+    rc = P.main(["harvest", "--backup", str(backup), "--out", str(tmp_path / "t.json")])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    nxt = out["data"]["next"]
+    assert "take a new backup" in nxt and "needs-presets" in nxt and "older backup" not in nxt

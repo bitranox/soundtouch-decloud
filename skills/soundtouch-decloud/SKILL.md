@@ -45,7 +45,7 @@ Ask one question at a time. Prefer multiple choice. Check in after each phase.
 | 3     | Check Docker is installed; if not, walk them through installing it                 | service-setup.md      |
 | 4     | Start the container (host networking on Linux), verify it answers                  | service-setup.md      |
 | 5     | Find the speakers; ask the owner to wake any that do not answer                    | service-setup.md      |
-| 6     | Back up every speaker BEFORE any change                                            | presets.md            |
+| 6     | Back up every speaker BEFORE any change (empty is right if it has no presets yet)  | presets.md            |
 | 7     | Open SSH IF something needs it, make it persist; set TZ, clock display, language   | access-and-rooting.md |
 | 8     | Rewrite the four service URLs, verify nothing cloud is left                        | migration.md          |
 | 9     | Wait for the radio sources; bind the account if they never mount                   | migration.md          |

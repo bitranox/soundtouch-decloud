@@ -19,9 +19,13 @@ curl -s http://<speaker-ip>:8090/info    > info-backup.xml
 ```
 
 `backup` reports the number it saved as `presets`; check it is the number the owner expects. A
-backup holding no presets exits 1 (`ok: false`, with a `next` saying the speaker returned none), and
-so does a `harvest` of such a file: a speaker still starting or already wiped answers with an empty
-list, and a restore planned from it would restore nothing. Never retype values out of a terminal:
+backup holding no presets exits 1 (`ok: false`), and so does a `harvest` of such a file, because an
+empty list has two causes that need opposite actions. Its files are still written (`saved` lists
+them), and its `next` names both: a speaker still starting answers with an empty list for a while,
+so wait 90 seconds and back it up again; a speaker that has no presets yet (find says
+`needs-presets`, or it was factory reset) answers the same for good, and then this empty backup is
+the right one. Go on with the migration and give it its presets from a template built from the
+stations the owner wants, never from that empty backup. Never retype values out of a terminal:
 the locations carry query strings that a wrapped terminal line silently truncates.
 
 ## Where a station's stream URL comes from

@@ -352,9 +352,20 @@ def _backup(ip: str, outdir: str, link: SpeakerLink) -> Backup:
     return Backup(tuple(files), preset_count)
 
 
-NO_PRESETS_NEXT = ("the speaker returned no presets: it may still be starting, or its presets were "
-                   "wiped. Wait 90 seconds and run it again; if it stays empty, restore from an "
-                   "older backup or a template rather than from this one")
+# An empty list has two causes that need opposite actions, and the backup cannot tell them apart:
+# a speaker still starting answers with none for a while, and a factory-reset or never-set-up
+# speaker has none at all. For the second, the empty backup IS the right backup, and pointing its
+# owner at an older one that never existed leaves the backup phase failing for ever.
+NO_PRESETS_NEXT = ("the files listed under saved were written, but the speaker returned no "
+                   "presets. If it was just restarted it may still be starting: wait 90 seconds "
+                   "and run backup again. If it has no presets yet (soundtouch_find.py says "
+                   "needs-presets, or it was factory reset), this empty backup is correct: go on, "
+                   "and give it its presets from a template, not from this backup")
+HARVEST_NO_PRESETS_NEXT = ("this backup holds no presets, so there is nothing to harvest. If the "
+                           "speaker was still starting when it was taken, wait 90 seconds and "
+                           "take a new backup. If the speaker has no presets yet "
+                           "(soundtouch_find.py says needs-presets, or it was factory reset), "
+                           "build the template from the stations the owner wants instead")
 
 
 Fetch = Callable[[str], tuple[int | None, str, str]]
@@ -475,7 +486,7 @@ def _harvest(args: argparse.Namespace, emit: Emit) -> int:
                                  "needs_research": [e.name for e in holes],
                                  "kept": [e.name for e in entries if e.keep]}
     if not entries:
-        report["next"] = NO_PRESETS_NEXT.replace("run it again", "take a new backup")
+        report["next"] = HARVEST_NO_PRESETS_NEXT
     if not args.out:
         return emit(bool(entries) and not holes, report | {"template": template})
     try:

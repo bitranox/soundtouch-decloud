@@ -406,13 +406,22 @@ def parse_urls(raw: str) -> ServiceUrls:
     found: dict[UrlField, str] = {}
     lines = raw.splitlines()
     for idx, line in enumerate(lines):
+        if "{" not in line:
+            continue
         for name in UrlField:
-            if name in line and "{" in line:
-                for follow in lines[idx + 1: idx + 4]:
-                    if "text:" in follow:
-                        found[name] = follow.split("text:", 1)[1].strip().strip('",')
-                        break
+            value = _block_text(lines, idx) if name in line else None
+            if value is not None:
+                found[name] = value
     return ServiceUrls(found)
+
+
+def _block_text(lines: list[str], opened: int) -> str | None:
+    """The value of the getpdo block opened on line `opened`: the first `text:` line among the
+    three that follow, unquoted; None when none of them carries one."""
+    for follow in lines[opened + 1: opened + 4]:
+        if "text:" in follow:
+            return follow.split("text:", 1)[1].strip().strip('",')
+    return None
 
 
 def parse_sources(raw: str) -> RadioSources:

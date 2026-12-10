@@ -478,3 +478,26 @@ def test_a_restore_before_the_radio_source_is_mounted_writes_nothing(
     out = json.loads(capsys.readouterr().out)
     assert rc == 1 and out["ok"] is False and speaker.stored == []
     assert out["data"]["error"] == P.NOT_MOUNTED
+
+
+# --- a loopback service address is never written into a preset (R8-5) --------------------------
+
+
+@pytest.mark.parametrize("service", ["http://127.0.0.1:8000", "http://localhost:8000",
+                                     "http://[::1]:8000", "http://0.0.0.0:8000"])
+def test_restore_absolute_refuses_a_service_that_points_the_speaker_at_itself(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+        service: str) -> None:
+    speaker = FakeSpeaker("https://old.example.com/gone")
+    rc, data = _restore(monkeypatch, tmp_path, capsys, speaker,
+                        "--service", service, "--absolute", "--confirm")
+    assert rc == 2 and "itself" in data["error"]
+    assert speaker.stored == []
+
+
+def test_restore_without_absolute_still_takes_a_loopback_service(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The relative form writes no host, so the address given is not written anywhere."""
+    rc, data = _restore(monkeypatch, tmp_path, capsys, FakeSpeaker("https://old.example.com/gone"),
+                        "--service", "http://127.0.0.1:8000", "--confirm")
+    assert rc == 0, data

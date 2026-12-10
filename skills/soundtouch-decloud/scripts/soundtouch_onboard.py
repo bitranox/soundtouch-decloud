@@ -284,7 +284,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ip", required=True)
     parser.add_argument("--service", help="AfterTouch base URL, http(s)://host[:port] and nothing "
                         "else (needed for migrate and enable-ssh; with state, the URLs are "
-                        "judged against it)")
+                        "judged against it). migrate and enable-ssh write it into the speaker, "
+                        "so they refuse a loopback (127.0.0.1, localhost), unspecified or "
+                        "multicast host: the speaker would call itself")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("state")
     p_mig = sub.add_parser("migrate", help="rewrite the four service URLs")
@@ -591,7 +593,9 @@ def run(argv: list[str] | None = None, *, link: SpeakerLink | None = None) -> in
                                   _link() if link is None else link)
     if opts.service is not None:
         try:
-            opts = replace(opts, service=parse_service(opts.service))
+            # migrate and enable-ssh write the address into the speaker; the rest only read.
+            writes = opts.command in (Command.MIGRATE, Command.ENABLE_SSH)
+            opts = replace(opts, service=parse_service(opts.service, written_to_speakers=writes))
         except ValueError as exc:
             return _emit(opts.command, False, {"error": f"--service: {exc}"}, code=2)
     try:

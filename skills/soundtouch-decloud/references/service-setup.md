@@ -180,8 +180,11 @@ than being added blind. The admin UI's "add by IP" field does the same call.
 warns, and the leftover block reads as though it applies.
 
 **`SERVER_URL` must not be `localhost` or `127.0.0.1`.** It is the address the SPEAKERS are told to
-call back to. Pointing it at loopback tells every speaker to call itself. The single exception is
-running AfterTouch on the speaker itself, where they really are the same machine.
+call back to. Pointing it at loopback tells every speaker to call itself. So every script that
+WRITES the service address refuses a loopback, unspecified or multicast host with exit 2, by one
+rule: the service script's `render --host`, onboard's `migrate` and `enable-ssh`, and the presets
+script's `restore --absolute`. Commands that only read (`health`, `find`, onboard's `state`) still take
+`127.0.0.1`, as the machine they run on sees the service.
 
 **Change `MGMT_PASSWORD`.** The default that ships is published in upstream's own documentation, so
 leaving it means anyone who can reach the machine can drive the Management API (`/api/mgmt/*`,

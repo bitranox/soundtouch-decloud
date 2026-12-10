@@ -37,6 +37,7 @@ try:
         json_object,
         parse_service,
         registry_verdict,
+        speakers_cannot_reach,
     )
 except ModuleNotFoundError:  # pragma: no cover - direct execution from another directory
     sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
@@ -50,9 +51,9 @@ except ModuleNotFoundError:  # pragma: no cover - direct execution from another 
         json_object,
         parse_service,
         registry_verdict,
+        speakers_cannot_reach,
     )
 
-LOOPBACK_HINT = "must be an address the SPEAKERS can reach, never localhost or 127.0.0.1"
 
 _DESKTOP = "Install Docker Desktop from docker.com, start it, then run the check again."
 _DEB = ("Run: curl -fsSL https://get.docker.com | sh    then: sudo usermod -aG docker $USER "
@@ -168,11 +169,13 @@ def validate_host(host: str) -> tuple[bool, str]:
     """
     if not host or host != host.strip():
         return False, "empty or padded address"
+    # The same rule parse_service applies to an address written into a speaker.
+    unreachable = speakers_cannot_reach(host)
+    if unreachable is not None:
+        return False, unreachable
     try:
-        addr = ipaddress.ip_address(host)
+        ipaddress.ip_address(host)
     except ValueError:
-        if host in ("localhost", "localhost.localdomain"):
-            return False, f"'{host}' {LOOPBACK_HINT}"
         try:
             canonical_host(host)
         except ValueError:
@@ -181,10 +184,6 @@ def validate_host(host: str) -> tuple[bool, str]:
             return False, (f"{host!r} is not an IP address or a host name; give the address "
                            f"alone, without http:// or a port")
         return True, "hostname (make sure it resolves to the LAN address on every speaker)"
-    if addr.is_loopback:
-        return False, f"'{host}' {LOOPBACK_HINT}"
-    if addr.is_unspecified or addr.is_multicast:
-        return False, f"'{host}' is not a usable host address"
     return True, "ok"
 
 

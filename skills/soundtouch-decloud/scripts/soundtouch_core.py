@@ -153,6 +153,7 @@ __all__ = [
     "Presets", "PresetEntry", "RelativizeStep",
     "URL_FIELDS", "RADIO_SOURCES",
     "parse_urls", "parse_sources", "service_urls", "parse_service", "canonical_host",
+    "speakers_cannot_reach", "LOOPBACK_HINT",
     "build_url_commands", "build_enable_ssh_commands", "SSH_INJECT", "orion_location", "ORION_PATH",
     "ORION_BASE_PATH", "ORION_STATION_PATH", "relative_orion_location", "relativize_plan",
     "registry_verdict",
@@ -451,7 +452,34 @@ def canonical_host(host: str) -> str:
     return host.lower()
 
 
-def parse_service(text: str) -> str:
+LOOPBACK_HINT = "must be an address the SPEAKERS can reach, never localhost or 127.0.0.1"
+_LOCALHOST_NAMES = ("localhost", "localhost.localdomain")
+
+
+def speakers_cannot_reach(host: str) -> str | None:
+    """Why a speaker told to call `host` could never reach the service there; None when it might.
+
+    The one rule for every address that is WRITTEN for the speakers to call: the compose file's
+    SERVER_URL and the URLs or preset locations written into a speaker. A loopback address is the
+    quiet killer: on a speaker it is the speaker, so every speaker is told to call itself. An
+    unspecified or multicast address names no host at all. `host` is an IP address, [bracketed]
+    when IPv6, or a host name.
+    """
+    bare = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+    if bare.lower() in _LOCALHOST_NAMES:
+        return f"'{host}' {LOOPBACK_HINT}"
+    try:
+        addr = ipaddress.ip_address(bare)
+    except ValueError:
+        return None
+    if addr.is_loopback:
+        return f"'{host}' {LOOPBACK_HINT}"
+    if addr.is_unspecified or addr.is_multicast:
+        return f"'{host}' is not a usable host address"
+    return None
+
+
+def parse_service(text: str, *, written_to_speakers: bool = False) -> str:
     """The service base URL as `scheme://host[:port]`, or ValueError when it is anything more.
 
     The address is written into telnet command lines and into margeServerUrl, which the firmware
@@ -459,6 +487,12 @@ def parse_service(text: str) -> str:
     or a host name, an optional port, nothing else. No path, query, user name, quote, space, line
     break or shell character gets through. What comes back is the canonical spelling every later
     step writes and compares against.
+
+    `written_to_speakers` is for a command that WRITES the address into a speaker (onboard's
+    migrate and enable-ssh, presets restore --absolute): there a loopback, unspecified or
+    multicast host is refused as well, by the same rule the compose file's address passes. A
+    command that only reads (health, find, state) may name the service as the machine it runs on
+    sees it, 127.0.0.1 included.
     """
     match = _SERVICE.fullmatch(text)
     if match is None:
@@ -471,6 +505,10 @@ def parse_service(text: str) -> str:
         raise ValueError(f"service address {text!r}: {exc}") from None
     if port is not None and not 1 <= int(port) <= 65535:
         raise ValueError(f"service address {text!r}: port {port} is not 1..65535")
+    unreachable = speakers_cannot_reach(host_part) if written_to_speakers else None
+    if unreachable is not None:
+        raise ValueError(f"service address {text!r} is written into the speaker, where it would "
+                         f"point the speaker at itself or at no host at all: {unreachable}")
     return f"{scheme.lower()}://{host_part}" + (f":{int(port)}" if port is not None else "")
 
 

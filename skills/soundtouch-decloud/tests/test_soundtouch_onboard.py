@@ -681,3 +681,34 @@ def test_the_woken_station_finishing_its_buffering_is_no_proof(
     assert out["data"]["before"] == "Example Radio/BUFFERING_STATE"
     assert out["data"]["proof"] is None
     assert rc == 1 and out["ok"] is False
+
+
+# --- a loopback service address is never written into a speaker (R8-5) -------------------------
+
+LOOPBACK_SERVICES = ["http://127.0.0.1:8000", "http://localhost:8000", "http://[::1]:8000",
+                     "http://0.0.0.0:8000", "http://127.1.2.3"]
+
+
+@pytest.mark.parametrize("command", ["migrate", "enable-ssh"])
+@pytest.mark.parametrize("service", LOOPBACK_SERVICES)
+def test_a_write_refuses_a_service_address_that_points_the_speaker_at_itself(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+        command: str, service: str) -> None:
+    """Loopback on the speaker is the speaker: every URL would make it call itself."""
+    speaker = TelnetSpeaker(LOCAL)
+    rc, out = _migrate(monkeypatch, capsys, speaker, "--service", service, command, "--confirm")
+    assert rc == 2 and out["ok"] is False
+    assert "itself" in out["data"]["error"]
+    assert speaker.sent == []
+
+
+def test_state_still_reads_against_a_loopback_service_address(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Reading writes nothing, so a loopback --service is no reason to refuse it."""
+    def sources(_url: str, timeout: float = 8.0) -> str:
+        return '<sourceItem source="LOCAL_INTERNET_RADIO" status="READY" />'
+    monkeypatch.setattr(O, "http_get", sources)
+    rc, out = _migrate(monkeypatch, capsys, TelnetSpeaker(LOCAL), "--service",
+                       "http://127.0.0.1:8000", "state")
+    assert "error" not in out["data"], out
+    assert rc == 1 and "not_as_written" in out["data"]

@@ -441,7 +441,9 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--template", required=True)
         if name == Command.RESTORE:
             p.add_argument("--service", default="",
-                           help="the service base URL; only used with --absolute")
+                           help="the service base URL; only used with --absolute, which "
+                                "writes it into each preset and so refuses a loopback "
+                                "(127.0.0.1, localhost), unspecified or multicast host")
             p.add_argument("--absolute", action="store_true",
                            help="write the service host into each location (needs --service), "
                                 "for firmware that cannot resolve the relative form")
@@ -504,7 +506,8 @@ def _check_or_restore(args: argparse.Namespace, cmd: Command, emit: Emit,
                                      "needs --service"}, code=2)
     if cmd == Command.RESTORE and args.service:
         try:
-            args.service = parse_service(args.service)
+            # --absolute writes the service host into each preset; the relative form writes none.
+            args.service = parse_service(args.service, written_to_speakers=args.absolute)
         except ValueError as exc:
             return emit(False, {"error": f"--service: {exc}"}, code=2)
     try:

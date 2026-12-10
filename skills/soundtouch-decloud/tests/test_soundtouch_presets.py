@@ -327,3 +327,40 @@ def test_a_relativize_whose_speaker_vanishes_after_writing_answers_with_an_envel
     rc = P.main(["relativize", "--ip", "192.0.2.31", "--outdir", str(tmp_path), "--confirm"])
     data = json.loads(capsys.readouterr().out)["data"]
     assert rc == 2 and data["rewrote"] == [3] and "timed out" in data["error"]
+
+
+# --- a backup or harvest of nothing is not a success -----------------------------------------
+
+
+EMPTY_PRESETS = '<presets deviceID="AABBCC0000A1"></presets>'
+
+
+def test_backup_reports_how_many_presets_it_saved(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _fake(monkeypatch, FakeSpeaker(ABSOLUTE))
+    rc = P.main(["backup", "--ip", "192.0.2.31", "--outdir", str(tmp_path)])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0 and out["data"]["presets"] == 1
+
+
+def test_a_backup_of_zero_presets_is_a_no(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A speaker mid-boot or just wiped answers /presets with an empty list; saved as a success,
+    that file is what a later restore is planned from."""
+    speaker = FakeSpeaker(ABSOLUTE)
+    def get(url: str, timeout: float = 8.0) -> str:
+        return EMPTY_PRESETS if url.endswith("/presets") else speaker.get(url, timeout)
+    monkeypatch.setattr(P, "http_get", get)
+    rc = P.main(["backup", "--ip", "192.0.2.31", "--outdir", str(tmp_path)])
+    out = json.loads(capsys.readouterr().out)
+    assert (rc, out["ok"], out["data"]["presets"]) == (1, False, 0)
+    assert "no presets" in out["data"]["next"]
+
+
+def test_a_harvest_of_zero_presets_is_a_no(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    backup = tmp_path / "empty-presets.xml"
+    backup.write_text(EMPTY_PRESETS, encoding="utf-8")
+    rc = P.main(["harvest", "--backup", str(backup), "--out", str(tmp_path / "t.json")])
+    out = json.loads(capsys.readouterr().out)
+    assert (rc, out["ok"], out["data"]["presets"]) == (1, False, 0)
+    assert "no presets" in out["data"]["next"]

@@ -177,6 +177,7 @@ class BackupFile:
 @dataclass(frozen=True)
 class Backup:
     files: tuple[BackupFile, ...]
+    preset_count: int | None = None  # None when /presets could not be read
 
     @property
     def presets_path(self) -> str:
@@ -301,6 +302,7 @@ def _backup(ip: str, outdir: str) -> Backup:
     out.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     files: list[BackupFile] = []
+    preset_count: int | None = None
     for endpoint in Endpoint:
         try:
             body = http_get(f"http://{ip}:{API_PORT}/{endpoint}")
@@ -310,7 +312,14 @@ def _backup(ip: str, outdir: str) -> Backup:
         path = out / f"{ip}-{stamp}-{endpoint}.xml"
         path.write_text(body, encoding="utf-8")
         files.append(BackupFile(endpoint, path=str(path)))
-    return Backup(tuple(files))
+        if endpoint == Endpoint.PRESETS:
+            preset_count = len(parse_presets(body).locations)
+    return Backup(tuple(files), preset_count)
+
+
+NO_PRESETS_NEXT = ("the speaker returned no presets: it may still be starting, or its presets were "
+                   "wiped. Wait 90 seconds and run it again; if it stays empty, restore from an "
+                   "older backup or a template rather than from this one")
 
 
 Fetch = Callable[[str], tuple[int | None, str, str]]
@@ -408,14 +417,16 @@ def _harvest(args: argparse.Namespace, emit: Emit) -> int:
     report: dict[str, object] = {"presets": len(entries), "unresolved": len(holes),
                                  "needs_research": [e.name for e in holes],
                                  "kept": [e.name for e in entries if e.keep]}
+    if not entries:
+        report["next"] = NO_PRESETS_NEXT.replace("run it again", "take a new backup")
     if not args.out:
-        return emit(not holes, report | {"template": template})
+        return emit(bool(entries) and not holes, report | {"template": template})
     try:
         pathlib.Path(args.out).write_text(json.dumps(template, indent=2, ensure_ascii=False) + "\n",
                                           encoding="utf-8")
     except OSError as exc:
         return emit(False, {"error": f"{args.out}: {exc.strerror or exc}"}, code=2)
-    return emit(not holes, report | {"out": args.out})
+    return emit(bool(entries) and not holes, report | {"out": args.out})
 
 
 def _validate(args: argparse.Namespace, emit: Emit) -> int:
@@ -502,7 +513,11 @@ def main(argv: list[str] | None = None) -> int:
         return _validate(args, emit)
     if cmd == Command.BACKUP:
         saved = _backup(args.ip, args.outdir)
-        return emit(bool(saved.presets_path), {"saved": saved.to_json()}, code=2)
+        if not saved.presets_path:
+            return emit(False, {"saved": saved.to_json(), "presets": None}, code=2)
+        if not saved.preset_count:
+            return emit(False, {"saved": saved.to_json(), "presets": 0, "next": NO_PRESETS_NEXT})
+        return emit(True, {"saved": saved.to_json(), "presets": saved.preset_count})
     if cmd == Command.RELATIVIZE:
         return _relativize(args.ip, args.outdir, confirm=args.confirm, emit=emit)
     return _check_or_restore(args, cmd, emit)

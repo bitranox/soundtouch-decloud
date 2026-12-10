@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
 """Ask the router's DHCP server whether an address lies outside its pool, without logging in.
 
     sudo python3 scripts/soundtouch_dhcp.py probe --address 192.0.2.10 --dev eth0

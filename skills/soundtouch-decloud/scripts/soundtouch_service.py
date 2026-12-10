@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
 """Check Docker, render the service compose file, and check the service is alive.
 
     uv run scripts/soundtouch_service.py check-docker

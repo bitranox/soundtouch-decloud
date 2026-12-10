@@ -106,7 +106,9 @@ Run with `uv run scripts/<name>.py`, with two exceptions. `soundtouch_preflight.
 checker that needs the missing tool is no checker at all. `soundtouch_dhcp.py` is run as
 `sudo python3 scripts/soundtouch_dhcp.py`, because it needs root and root's PATH often has no `uv`.
 
-Each prints a JSON envelope; exit 0 yes, 1 no, 2 error. Anything that CHANGES a speaker requires
+Each script declares `requires-python = ">=3.11"` in its inline metadata, so `uv run` gives it a new
+enough Python (fetching one if none is installed) whatever `python3` is; the preflight reports the
+Python `uv run` will use. Each prints a JSON envelope; exit 0 yes, 1 no, 2 error. Anything that CHANGES a speaker requires
 `--confirm`, so the read half is always safe to run.
 
 | Script                    | Use it to                                                                                                                                                                           |

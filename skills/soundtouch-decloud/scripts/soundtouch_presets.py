@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
 """Back up, harvest, validate, check and restore a speaker's presets.
 
     uv run scripts/soundtouch_presets.py harvest  --backup before.xml --out speaker.json

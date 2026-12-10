@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -439,3 +440,27 @@ def test_restore_absolute_refuses_a_malformed_service_with_an_envelope(
                  "--service", 'http://192.0.2.10:8000" x="', "--absolute", "--confirm"])
     body = _envelope(capsys)
     assert rc == 2 and body["ok"] is False and "--service" in str(_data(body)["error"])
+
+
+# --- every script declares the Python uv run must give it -----------------------------------
+
+SCRIPT_DIR = Path(__file__).resolve().parent.parent / "scripts"
+# The reference regex from PEP 723 (inline script metadata).
+PEP723 = re.compile(r"(?m)^# /// (?P<type>[a-zA-Z0-9-]+)$\s(?P<content>(^#(| .*)$\s)+)^# ///$")
+
+
+def _script_metadata(path: Path) -> dict[str, object]:
+    blocks = [m for m in PEP723.finditer(path.read_text(encoding="utf-8")) if m.group("type") == "script"]
+    assert len(blocks) == 1, f"{path.name}: {len(blocks)} script metadata blocks"
+    content = "".join(line[2:] if line.startswith("# ") else line[1:]
+                      for line in blocks[0].group("content").splitlines(keepends=True))
+    return tomllib.loads(content)
+
+
+@pytest.mark.parametrize("path", sorted(SCRIPT_DIR.glob("*.py")), ids=lambda p: p.name)
+def test_every_script_declares_python_3_11_and_no_dependencies(path: Path) -> None:
+    """Without the block, `uv run` takes whatever Python it finds first, and a 3.10 fails at the
+    first 3.11-only import with a traceback instead of uv fetching a new enough one."""
+    meta = _script_metadata(path)
+    assert meta.get("requires-python") == ">=3.11"
+    assert meta.get("dependencies") == []

@@ -120,9 +120,32 @@ def test_pytest_is_reported_but_never_required():
     assert result.present is False
 
 
-def test_the_running_python_is_the_one_reported():
+def test_without_uv_the_running_python_is_the_one_reported():
     import platform
-    assert P.check_python().detail == platform.python_version()
+    assert P.check_python(which=_which(), version=_version).detail == platform.python_version()
+
+
+def test_with_uv_the_interpreter_uv_run_would_use_is_the_one_judged(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every other script runs under `uv run`, which picks its own interpreter from the scripts'
+    requires-python. An old python3 beside a uv that finds 3.11 is fine; a new python3 beside a
+    uv that finds none is not, because uv run is what the owner types."""
+    asked: list[list[str]] = []
+
+    def finds(argv: list[str]) -> str:
+        asked.append(argv)
+        return "/opt/uv/python3.13/bin/python3"
+    monkeypatch.setattr(P.sys, "version_info", (3, 9, 0, "final", 0))
+    result = P.check_python(which=_which("uv"), version=finds)
+    assert result.present is True
+    assert "/opt/uv/python3.13/bin/python3" in result.detail
+    assert asked == [["uv", "python", "find", ">=3.11"]]
+
+
+def test_with_uv_finding_no_new_enough_python_it_is_missing() -> None:
+    result = P.check_python(which=_which("uv"), version=lambda _argv: "")
+    assert result.present is False
+    assert "finds no Python >=3.11" in result.detail
 
 
 # --- the whole run --------------------------------------------------------------------------
@@ -230,12 +253,18 @@ OLD_PYTHONS = [name for name in ("python3.9", "python3.10") if shutil.which(name
 
 @pytest.mark.skipif(not OLD_PYTHONS, reason="no Python 3.9 or 3.10 on PATH to run the script under")
 @pytest.mark.parametrize("interpreter", OLD_PYTHONS)
-def test_preflight_reports_a_python_older_than_the_floor_instead_of_crashing(interpreter: str) -> None:
+def test_preflight_reports_a_python_older_than_the_floor_instead_of_crashing(
+        interpreter: str, tmp_path: Path) -> None:
     """The owner most likely to need this check is the one whose Python is too old for the rest."""
     script = Path(P.__file__).resolve()
-    run = subprocess.run([shutil.which(interpreter) or interpreter, str(script), "--system", "ubuntu"],
+    # Run with nothing else on PATH: with uv there, the check judges the interpreter uv run would
+    # pick instead (see test_with_uv_the_interpreter_uv_run_would_use_is_the_one_judged).
+    alone = tmp_path / "bin"
+    alone.mkdir()
+    real = Path(shutil.which(interpreter) or interpreter).resolve()
+    run = subprocess.run([str(real), str(script), "--system", "ubuntu"],
                          capture_output=True, text=True, encoding="utf-8", errors="replace",
-                         timeout=60, check=False)
+                         timeout=60, check=False, env={"PATH": str(alone)})
     out = json.loads(run.stdout)
     python = next(c for c in out["data"]["checks"] if c["tool"] == "python")
     assert run.returncode == 1 and python["present"] is False, run.stderr

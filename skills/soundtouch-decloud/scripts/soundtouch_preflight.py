@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+# Read only by `uv run`. Run as documented, with plain `python3`, this script ignores the
+# block and still starts on Python 3.9, so that it can report a Python that is too old.
 """Report which prerequisites are installed, and how to install the ones that are not.
 
 Run this FIRST, and run it with plain `python3`, not `uv run`:
@@ -9,7 +15,8 @@ Run this FIRST, and run it with plain `python3`, not `uv run`:
 Every other script here is documented as `uv run ...`, which cannot work when `uv` is the thing
 that is missing. A checker that needs the tool it is checking for is no checker at all, so this one
 imports nothing outside the standard library and still starts on a Python older than the 3.11 the
-other scripts need, so that it can say so.
+other scripts need, so that it can say so. With uv on PATH the Python it judges is the one `uv run`
+would give the other scripts (`uv python find ">=3.11"`), not the one running this file.
 
 Exit 0 when everything REQUIRED is present, 1 when something required is missing, 2 on an error.
 `pytest` is reported but never required: it is for people changing the skill, not using it.
@@ -205,11 +212,23 @@ def _version_of(argv: list[str]) -> str:
     return (done.stdout or done.stderr or "").strip().splitlines()[0] if done.returncode == 0 else ""
 
 
-def check_python() -> CheckResult:
-    """The interpreter running this file, which is the one the owner would use."""
-    current = sys.version_info[:2]
-    return CheckResult(tool=Tool.PYTHON, required=True, present=current >= MIN_PYTHON,
-                       detail=platform.python_version(), why="runs every script in this skill")
+def check_python(*, which: WhichFn = shutil.which, version: VersionFn = _version_of) -> CheckResult:
+    """The interpreter the other scripts will run on.
+
+    They run under `uv run`, which picks its own interpreter from their requires-python, so with uv
+    on PATH the answer is the Python `uv python find` names for that floor, whatever runs this file.
+    Without uv, the interpreter running this file is the only one there is to judge.
+    """
+    own = platform.python_version()
+    why = "runs every script in this skill"
+    if not which("uv"):
+        return CheckResult(tool=Tool.PYTHON, required=True,
+                           present=sys.version_info[:2] >= MIN_PYTHON, detail=own, why=why)
+    floor = ">=" + ".".join(str(part) for part in MIN_PYTHON)
+    found = version(["uv", "python", "find", floor])
+    detail = (f"uv run would use {found} (this check runs on {own})" if found else
+              f"uv finds no Python {floor} (this check runs on {own})")
+    return CheckResult(tool=Tool.PYTHON, required=True, present=bool(found), detail=detail, why=why)
 
 
 def check_uv(system: str, *, which: WhichFn = shutil.which,
@@ -278,7 +297,8 @@ def run_checks(system: str, *, which: WhichFn = shutil.which,
     real machine, so a test that says "pretend docker is installed" still asks the actual docker
     for its version - which passes wherever docker happens to exist and fails everywhere else.
     """
-    results = [check_python(), check_uv(system, which=which, version=version),
+    results = [check_python(which=which, version=version),
+               check_uv(system, which=which, version=version),
                check_docker(system, which=which, version=version),
                check_compose(system, which=which, version=version),
                check_pytest(which=which, version=version)]

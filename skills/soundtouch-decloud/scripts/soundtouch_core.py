@@ -1,3 +1,7 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
 """Shared logic for talking to a Bose SoundTouch speaker.
 
 Only the standard library, so these modules import in a bare environment. That is also why the

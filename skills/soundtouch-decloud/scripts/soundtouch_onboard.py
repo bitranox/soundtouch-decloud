@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
 """Take one speaker onto the local service, or report where it stands.
 
     uv run scripts/soundtouch_onboard.py --ip 192.0.2.31 state

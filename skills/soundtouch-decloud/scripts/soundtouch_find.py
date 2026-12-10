@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
 """Find the speakers and say what state each one is in.
 
     uv run scripts/soundtouch_find.py --service http://192.0.2.10:8000

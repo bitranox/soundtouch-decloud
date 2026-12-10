@@ -28,8 +28,9 @@ answers on the address. A server asked for an
 address off its own network offers from its pool instead, which alone would read as "outside", so
 the subnet mask in its offers decides that case: the address must lie in the network they name.
 
-Linux only (it binds to one interface), and as root (DHCP clients use port 68). Prints a JSON
-envelope: exit 0 outside the pool and free, 1 inside the pool, already in use or on another
+Linux only (it binds to one interface), and as root (DHCP clients use port 68). It needs Python
+3.11 or newer; a python3 older than that gets an envelope naming the line that runs it on uv's
+Python, never a traceback. Prints a JSON envelope: exit 0 outside the pool and free, 1 inside the pool, already in use or on another
 network, 2 no (or a partial) DHCP answer, a server that ignores the requested address, or the probe
 could not run.
 """
@@ -39,6 +40,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import ipaddress
+import json
 import os
 import random
 import socket
@@ -47,18 +49,28 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from enum import StrEnum
+from enum import Enum
 from typing import Protocol
 
-try:
-    from soundtouch_core import emit_envelope
-except ModuleNotFoundError:  # pragma: no cover - direct execution from another directory
-    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
-    from soundtouch_core import emit_envelope
+# The documented line is `sudo python3 ...`, and that python3 can be older than this script's
+# floor (Debian 11 ships 3.9, Ubuntu 22.04 3.10). A traceback there exits 1, which this script's
+# contract reads as "inside the pool", so the 3.11-only imports are gated and main() refuses first.
+MIN_PYTHON = (3, 11)
+if sys.version_info >= (3, 11):
+    from enum import StrEnum
 
-__all__ = ["MAGIC_COOKIE", "MAX_OFFERS", "DhcpOffer", "DhcpTransport", "PoolVerdict", "UdpTransport",
+    try:
+        from soundtouch_core import emit_envelope
+    except ModuleNotFoundError:  # pragma: no cover - direct execution from another directory
+        sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
+        from soundtouch_core import emit_envelope
+else:  # pragma: no cover - the old python3 main() refuses before the probe runs
+    class StrEnum(str, Enum):
+        """Enough of enum.StrEnum for this module to import, so main() can refuse in an envelope."""
+
+__all__ = ["MAGIC_COOKIE", "MAX_OFFERS", "MIN_PYTHON", "DhcpOffer", "DhcpTransport", "PoolVerdict", "UdpTransport",
            "build_discover", "build_parser", "discover", "honours_requested", "judge", "main",
-           "neighbour_in_use",
+           "neighbour_in_use", "old_python_error",
            "neighbours", "parse_offer", "run"]
 
 MAGIC_COOKIE = bytes([99, 130, 83, 99])
@@ -390,7 +402,23 @@ def run(argv: list[str] | None = None, *, platform: str = sys.platform,
             return _emit(False, {"error": f"probe failed: {exc}"}, 2)
 
 
+def old_python_error(version: Sequence[int]) -> str | None:
+    """Why this interpreter cannot run the probe, with the line that can; None when it can."""
+    if tuple(version[:2]) >= MIN_PYTHON:
+        return None
+    floor = ".".join(str(part) for part in MIN_PYTHON)
+    running = ".".join(str(part) for part in version[:3])
+    return (f"this probe needs Python {floor} or newer, and this python3 is {running}. Run it with "
+            f"uv's Python: sudo \"$(uv python find '>={floor}')\" scripts/soundtouch_dhcp.py probe "
+            "--address <address> --dev <interface>; or read the DHCP range from the router's page")
+
+
 def main(argv: list[str] | None = None) -> int:
+    too_old = old_python_error(sys.version_info[:3])
+    if too_old is not None:
+        # By hand, not emit_envelope: soundtouch_core does not import on this Python.
+        print(json.dumps({"ok": False, "command": "probe", "data": {"error": too_old}}, indent=2))
+        return 2
     return run(argv)
 
 

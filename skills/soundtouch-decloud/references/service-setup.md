@@ -43,6 +43,14 @@ Linux machine on the speakers' network, as root:
 sudo python3 scripts/soundtouch_dhcp.py probe --address 192.0.2.10 --dev eth0
 ```
 
+It needs Python 3.11 or newer. Where `python3` is older (Debian 11 ships 3.9, Ubuntu 22.04 3.10;
+the preflight's `python3` row says so), it answers with an envelope and exit 2 instead of probing.
+Run it on uv's Python then; the `$(...)` runs as you, before `sudo`, so root needs no `uv`:
+
+```bash
+sudo "$(uv python find '>=3.11')" scripts/soundtouch_dhcp.py probe --address 192.0.2.10 --dev eth0
+```
+
 `--dev` is that machine's network interface (`ip addr` lists them; on a Proxmox host it is the
 bridge, such as `vmbr0`). It asks the DHCP server about the two addresses next to the one you
 want, as a new client would, and never completes a lease. `outside` (exit 0) means the address is

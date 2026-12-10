@@ -65,7 +65,12 @@ it most.
 
 It reports Python, `uv`, Docker and the compose plugin on separate lines, each with a per-platform
 install instruction when it is missing, and exits 1 if anything required is absent. It starts on
-Python 3.9 or newer, so it can also report a Python older than the 3.11 the other scripts need. Docker and
+Python 3.9 or newer, so it can also report a Python older than the 3.11 the other scripts need:
+without `uv` it judges the `python3` running it; with `uv` on PATH it judges the Python `uv run`
+will give the other scripts, and on Linux adds a `python3` row for the DHCP check (phase 2), which
+runs as `sudo python3` and not under `uv`. When that `python3` row is the only one missing, nothing
+has to be installed: its `install` line runs the DHCP check on uv's Python instead, and the router's
+DHCP page answers the same question, so go on (the exit stays 1 for that row). Docker and
 compose are separate because having the engine without the plugin is common, and the fix is a
 different package. `pytest` is reported and never required: it is for people changing the skill,
 not using it.
@@ -108,7 +113,11 @@ checker that needs the missing tool is no checker at all. `soundtouch_dhcp.py` i
 
 Each script declares `requires-python = ">=3.11"` in its inline metadata, so `uv run` gives it a new
 enough Python (fetching one if none is installed) whatever `python3` is; the preflight reports the
-Python `uv run` will use. Each prints a JSON envelope; exit 0 yes, 1 no, 2 error. Anything that CHANGES a speaker requires
+Python `uv run` will use. The two run with `python3` get no such help: the preflight starts on 3.9
+so that it can report the rest, and the DHCP check needs a `python3` of 3.11 or newer, which the
+preflight's `python3` row checks on Linux. On an older one the DHCP check answers with an envelope
+(exit 2) naming the line that runs it on uv's Python: `sudo "$(uv python find '>=3.11')"` in place
+of `sudo python3`. Each prints a JSON envelope; exit 0 yes, 1 no, 2 error. Anything that CHANGES a speaker requires
 `--confirm`, so the read half is always safe to run.
 
 | Script                    | Use it to                                                                                                                                                                           |
@@ -139,18 +148,18 @@ issue rather than something they did wrong.
 
 ## Common mistakes
 
-| Mistake                                                            | What happens                                                                                                                                                                                                                                           |
-|--------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Bridge networking on Linux                                         | Service answers HTTP and discovers nothing. On Docker Desktop, `render --network ports` is the supported route: add each speaker by IP                                                                                                                 |
-| Migrating before backing up the presets                            | A migration that leaves `bmxRegistryUrl` on the cloud makes the speaker discard every preset and send its empty set back to the service. Observed once, six presets. A REBOOT does not do this - see references/migration.md and references/presets.md |
-| Running `restore` on a timer                                       | A silent writer for a loss that is usually not happening. It reverts any station changed on the speaker, and since AfterTouch v0.137.0 on every speaker of the account                                                                                 |
-| Rewriting only the account URL                                     | Presets sync and nothing ever plays                                                                                                                                                                                                                    |
-| Writing the persisting command before the others                   | Every value reverts at the next reboot although each was accepted                                                                                                                                                                                      |
-| Skipping the persistent marker after opening SSH                   | Access is gone at the next boot and looks like it never worked                                                                                                                                                                                         |
-| Putting the raw stream URL in a preset                             | Accepted at write time, never plays                                                                                                                                                                                                                    |
-| Writing a harvested or researched stream without fetching it first | A station that moved or died is accepted at write time and stays silent. One of six harvested presets was already dead                                                                                                                                 |
-| Treating an `.m3u`/`.pls` link as the stream                       | Served as `audio/x-mpegurl`, so an `audio/` test passes a text file that plays nothing                                                                                                                                                                 |
-| Copying a service's data directory to set up another one           | Its `settings.json` `server_url` beats `SERVER_URL`, so the registry sends every speaker to the old machine. `soundtouch_service.py health --service <service>` says no; see troubleshooting.md                                                        |
-| Fixing the registry without rebooting the speakers                 | Each speaker keeps the registry it read at boot, so radio and relative presets still go to the old address while every check reads ok                                                                                                                  |
-| Letting the service's address come from plain DHCP                 | Every speaker breaks at once, weeks later, when the lease changes                                                                                                                                                                                      |
-| Declaring failure 30 seconds after a reboot                        | Readiness ranges 55 to 92 seconds and is per-port; wait 90 s before judging                                                                                                                                                                            |
+| Mistake | What happens |
+|---|---|
+| Bridge networking on Linux | Service answers HTTP and discovers nothing. On Docker Desktop, `render --network ports` is the supported route: add each speaker by IP |
+| Migrating before backing up the presets | A migration that leaves `bmxRegistryUrl` on the cloud makes the speaker discard every preset and send its empty set back to the service. Observed once, six presets. A REBOOT does not do this - see references/migration.md and references/presets.md |
+| Running `restore` on a timer | A silent writer for a loss that is usually not happening. It reverts any station changed on the speaker, and since AfterTouch v0.137.0 on every speaker of the account |
+| Rewriting only the account URL | Presets sync and nothing ever plays |
+| Writing the persisting command before the others | Every value reverts at the next reboot although each was accepted |
+| Skipping the persistent marker after opening SSH | Access is gone at the next boot and looks like it never worked |
+| Putting the raw stream URL in a preset | Accepted at write time, never plays |
+| Writing a harvested or researched stream without fetching it first | A station that moved or died is accepted at write time and stays silent. One of six harvested presets was already dead |
+| Treating an `.m3u`/`.pls` link as the stream | Served as `audio/x-mpegurl`, so an `audio/` test passes a text file that plays nothing |
+| Copying a service's data directory to set up another one | Its `settings.json` `server_url` beats `SERVER_URL`, so the registry sends every speaker to the old machine. `soundtouch_service.py health --service <service>` says no; see troubleshooting.md |
+| Fixing the registry without rebooting the speakers | Each speaker keeps the registry it read at boot, so radio and relative presets still go to the old address while every check reads ok |
+| Letting the service's address come from plain DHCP | Every speaker breaks at once, weeks later, when the lease changes |
+| Declaring failure 30 seconds after a reboot | Readiness ranges 55 to 92 seconds and is per-port; wait 90 s before judging |

@@ -16,7 +16,8 @@ Every other script here is documented as `uv run ...`, which cannot work when `u
 that is missing. A checker that needs the tool it is checking for is no checker at all, so this one
 imports nothing outside the standard library and still starts on a Python older than the 3.11 the
 other scripts need, so that it can say so. With uv on PATH the Python it judges is the one `uv run`
-would give the other scripts (`uv python find ">=3.11"`), not the one running this file.
+would give the other scripts (`uv python find ">=3.11"`), not the one running this file; on Linux
+it then also judges plain `python3`, because the DHCP check is run as `sudo python3`, not by uv.
 
 Exit 0 when everything REQUIRED is present, 1 when something required is missing, 2 on an error.
 `pytest` is reported but never required: it is for people changing the skill, not using it.
@@ -77,6 +78,7 @@ class Tool(StrEnum):
     """The prerequisites this script reports on, spelled as the owner sees them."""
 
     PYTHON = "python"
+    PYTHON3 = "python3"
     UV = "uv"
     DOCKER = "docker"
     COMPOSE = "docker compose"
@@ -156,7 +158,8 @@ _PY_HINTS: dict[str, str] = {
     SystemFamily.NAS: "Install the Python package from the vendor's package centre",
 }
 
-__all__ = ["CheckResult", "SystemFamily", "Tool", "detect_system", "check_python", "check_uv", "check_docker", "check_compose",
+__all__ = ["CheckResult", "SystemFamily", "Tool", "detect_system", "check_python", "check_dhcp_python",
+           "check_uv", "check_docker", "check_compose",
            "check_pytest", "system_family", "linux_family", "run_checks", "build_parser", "main"]
 
 
@@ -231,6 +234,42 @@ def check_python(*, which: WhichFn = shutil.which, version: VersionFn = _version
     return CheckResult(tool=Tool.PYTHON, required=True, present=bool(found), detail=detail, why=why)
 
 
+def _version_tuple(text: str) -> tuple[int, ...]:
+    """'3.10.12' as (3, 10, 12); () for anything that is not dotted digits."""
+    parts = text.strip().split(".")
+    if not all(part.isascii() and part.isdecimal() for part in parts):
+        return ()
+    return tuple(int(part) for part in parts)
+
+
+_DHCP_LINE = "scripts/soundtouch_dhcp.py probe --address <address> --dev <interface>"
+
+
+def check_dhcp_python(system: str, *, which: WhichFn = shutil.which,
+                      version: VersionFn = _version_of) -> CheckResult | None:
+    """Plain `python3`, which runs the DHCP check (`sudo python3 ...`) where uv run does not reach.
+
+    None where there is nothing separate to judge: off Linux the DHCP check does not run, and
+    without uv the PYTHON row already judges the interpreter running this file, which the
+    documented `python3 scripts/soundtouch_preflight.py` makes the same python3.
+    """
+    if system_family(system) in (SystemFamily.WINDOWS, SystemFamily.MACOS) or not which("uv"):
+        return None
+    floor = ".".join(str(part) for part in MIN_PYTHON)
+    # version_info, not python_version(): a pre-release reads "3.15.0a1", which is no number.
+    asked = ["python3", "-c", "import sys; print(*sys.version_info[:3], sep='.')"]
+    found = version(asked) if which("python3") else ""
+    present = _version_tuple(found)[:2] >= MIN_PYTHON
+    detail = (f"python3 is {found}" if found else "no python3 on PATH")
+    install = None if present else (
+        f"The DHCP range check (phase 2) needs Python {floor} or newer and is run as `sudo python3`. "
+        f"Run it with uv's Python instead: sudo \"$(uv python find '>={floor}')\" {_DHCP_LINE}"
+        " - or read the range from the router's DHCP page, or upgrade the system python3")
+    return CheckResult(tool=Tool.PYTHON3, required=True, present=present, detail=detail,
+                       why="runs the DHCP range check, `sudo python3 scripts/soundtouch_dhcp.py`, "
+                           "which uv run does not start", install=install)
+
+
 def check_uv(system: str, *, which: WhichFn = shutil.which,
              version: VersionFn = _version_of) -> CheckResult:
     """uv, which every other documented command starts with."""
@@ -297,7 +336,9 @@ def run_checks(system: str, *, which: WhichFn = shutil.which,
     real machine, so a test that says "pretend docker is installed" still asks the actual docker
     for its version - which passes wherever docker happens to exist and fails everywhere else.
     """
+    dhcp_python = check_dhcp_python(system, which=which, version=version)
     results = [check_python(which=which, version=version),
+               *([dhcp_python] if dhcp_python is not None else []),
                check_uv(system, which=which, version=version),
                check_docker(system, which=which, version=version),
                check_compose(system, which=which, version=version),

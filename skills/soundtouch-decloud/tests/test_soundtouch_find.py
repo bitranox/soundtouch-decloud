@@ -334,3 +334,8 @@ def test_discovery_keeps_the_device_objects_and_skips_anything_else(
     out = json.loads(capsys.readouterr().out)
     assert out["data"]["discovered"] == [
         {"name": "Kitchen", "device_id": "A0F6", "ip": ""}]
+
+
+def test_parse_info_unescapes_the_speaker_name() -> None:
+    raw = '<info deviceID="AABBCC0000A1"><name>Kitchen &amp; Dining</name></info>'
+    assert F.parse_info(raw).name == "Kitchen & Dining"

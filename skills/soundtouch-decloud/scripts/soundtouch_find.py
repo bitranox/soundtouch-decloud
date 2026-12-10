@@ -13,6 +13,7 @@ or none was found; 2 when the service could not be read.
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import sys
 from collections.abc import Mapping
@@ -244,8 +245,10 @@ def describe_state(verdict: SpeakerVerdict) -> str:
 
 
 def parse_info(raw: str) -> DeviceInfo:
-    """Read name, deviceID and account out of a speaker's /info body."""
-    name = raw.split("<name>", 1)[1].split("</name>", 1)[0] if "<name>" in raw else None
+    """Read name, deviceID and account out of a speaker's /info body; the name unescaped, as XML
+    sends "Kitchen &amp; Dining"."""
+    name = (html.unescape(raw.split("<name>", 1)[1].split("</name>", 1)[0])
+            if "<name>" in raw else None)
     device_id = raw.split('deviceID="', 1)[1].split('"', 1)[0] if 'deviceID="' in raw else None
     # Stripped: an empty tag can arrive with a line break inside it, and a bare newline must not
     # read as an account.

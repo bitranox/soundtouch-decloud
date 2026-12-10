@@ -13,6 +13,7 @@ Nothing that changes the speaker runs without --confirm.
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import sys
 import time
@@ -199,12 +200,16 @@ def parse_volume(raw: str) -> int | None:
 
 
 def parse_now_playing(raw: str) -> NowPlaying:
-    """Read one /now_playing body into its three fields, applying the documented defaults."""
+    """Read one /now_playing body into its three fields, applying the documented defaults.
+
+    The item name is unescaped: the speaker answers in XML, so "Rock & Roll" arrives as
+    "Rock &amp; Roll" and would never match the name an owner types for --expect.
+    """
     return NowPlaying(
         source=raw.split('source="', 1)[1].split('"', 1)[0] if 'source="' in raw else "",
         play_status=(raw.split("<playStatus>", 1)[1].split("</", 1)[0]
                      if "<playStatus>" in raw else "-"),
-        item_name=(raw.split("<itemName>", 1)[1].split("</", 1)[0]
+        item_name=(html.unescape(raw.split("<itemName>", 1)[1].split("</", 1)[0])
                    if "<itemName>" in raw else "-"),
         setup_error=SETUP_ERROR in raw)
 

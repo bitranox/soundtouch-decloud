@@ -442,3 +442,25 @@ def test_the_verdict_against_a_service_adds_not_as_written_before_ok() -> None:
     assert list(verdict.to_json()) == [
         "urls", "cloud_leftovers", "still_injected", "missing", "not_as_written", "ok"]
     assert verdict.ok is True
+
+
+def test_now_playing_unescapes_the_station_name() -> None:
+    """The speaker answers in XML, so a name with '&' arrives as '&amp;' and never equals --expect."""
+    raw = ('<nowPlaying source="LOCAL_INTERNET_RADIO"><itemName>Rock &amp; Roll &lt;FM&gt;</itemName>'
+           "<playStatus>PLAY_STATE</playStatus></nowPlaying>")
+    assert O.parse_now_playing(raw).item_name == "Rock & Roll <FM>"
+
+
+def test_play_matches_a_station_name_holding_an_ampersand(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    box = FakeBox(source="LOCAL_INTERNET_RADIO")
+    _box(monkeypatch, box)
+    real_key = box.key
+
+    def key(ip: str, name: str) -> None:
+        real_key(ip, name)
+        box.station = "Rock &amp; Roll"
+    monkeypatch.setattr(O, "_key", key)
+    rc = O.main(["--ip", "192.0.2.31", "play", "--preset", "2", "--expect", "Rock & Roll",
+                 "--confirm", "--wait", "5"])
+    assert rc == 0, capsys.readouterr().out

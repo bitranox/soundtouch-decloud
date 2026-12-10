@@ -398,3 +398,44 @@ def test_health_on_a_loopback_address_does_not_call_the_registry_foreign(
     rc = S.main(["health", "--service", "http://127.0.0.1:8000"])
     body = _envelope(capsys)
     assert rc == 0 and _registry_verdict(body) == "unjudged"
+
+
+BAD_SERVICE = 'http://192.0.2.10:8000"\r\nsys reboot'
+
+
+def _refuse_any_get(url: str, timeout: float = 8.0) -> str:
+    raise AssertionError(f"nothing may be fetched for a refused --service, got {url}")
+
+
+@pytest.mark.parametrize("argv", [
+    ["--service", BAD_SERVICE],
+    ["--service", "http://192.0.2.10:8000/x y"],
+])
+def test_find_refuses_a_malformed_service_with_an_envelope(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], argv: list[str]) -> None:
+    monkeypatch.setattr(F, "http_get", _refuse_any_get)
+    rc = F.main(argv)
+    body = _envelope(capsys)
+    assert rc == 2 and body["ok"] is False and "--service" in str(_data(body)["error"])
+
+
+def test_health_refuses_a_malformed_service_with_an_envelope(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(S, "http_get", _refuse_any_get)
+    rc = S.main(["health", "--service", BAD_SERVICE])
+    body = _envelope(capsys)
+    assert rc == 2 and body["ok"] is False and "--service" in str(_data(body)["error"])
+
+
+def test_restore_absolute_refuses_a_malformed_service_with_an_envelope(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    """The absolute form writes the service into each preset's location attribute."""
+    template = tmp_path / "t.json"
+    template.write_text(json.dumps({"presets": [{"buttonNumber": 1, "name": "A",
+                                                 "location": "https://a.example/s"}]}),
+                        encoding="utf-8")
+    monkeypatch.setattr(P, "http_get", _refuse_any_get)
+    rc = P.main(["restore", "--ip", "192.0.2.31", "--template", str(template),
+                 "--service", 'http://192.0.2.10:8000" x="', "--absolute", "--confirm"])
+    body = _envelope(capsys)
+    assert rc == 2 and body["ok"] is False and "--service" in str(_data(body)["error"])

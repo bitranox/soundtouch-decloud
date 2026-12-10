@@ -18,6 +18,7 @@ import html
 import http.client
 import ipaddress
 import json
+import re
 import socket
 import time
 import urllib.error
@@ -143,7 +144,7 @@ __all__ = [
     "ServiceUrls", "RadioSources", "TelnetReply", "RegistryCheck", "ClockState", "PresetItem",
     "Presets", "PresetEntry", "RelativizeStep",
     "URL_FIELDS", "RADIO_SOURCES",
-    "parse_urls", "parse_sources", "service_urls",
+    "parse_urls", "parse_sources", "service_urls", "parse_service",
     "build_url_commands", "build_enable_ssh_commands", "SSH_INJECT", "orion_location", "ORION_PATH",
     "ORION_BASE_PATH", "ORION_STATION_PATH", "relative_orion_location", "relativize_plan",
     "registry_verdict",
@@ -374,6 +375,51 @@ def parse_sources(raw: str) -> RadioSources:
                 seen[name] = (chunk.split('status="', 1)[1].split('"', 1)[0] if 'status="' in chunk
                               else SourceStatus.UNKNOWN)
     return RadioSources({name: seen.get(name, SourceStatus.ABSENT) for name in RadioSource})
+
+
+# scheme://host[:port], a trailing slash at most. Matched on the RAW text before any URL parser
+# sees it: urlsplit and the speaker's own reader disagree on where an authority ends, and the value
+# goes into telnet command lines and a field the firmware hands to a shell.
+_SERVICE = re.compile(r"(https?)://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::([0-9]{1,5}))?/?",
+                      re.ASCII | re.IGNORECASE)
+_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", re.ASCII)
+
+
+def _service_host(host: str) -> str:
+    """The host part of a service address, lower-cased, or ValueError naming what is wrong."""
+    if host.startswith("["):
+        return f"[{ipaddress.IPv6Address(host[1:-1])}]"
+    labels = host.split(".")
+    if labels[-1].isdigit():
+        # A name never ends in a number, so this must be a dotted quad. ipaddress refuses the
+        # one-number and hex spellings (2130706433, 0x7f.1) that resolvers still accept.
+        return str(ipaddress.IPv4Address(host))
+    if len(host) > 253 or not all(_LABEL.fullmatch(label) for label in labels):
+        raise ValueError(f"{host!r} is neither an IP address nor a host name")
+    return host.lower()
+
+
+def parse_service(text: str) -> str:
+    """The service base URL as `scheme://host[:port]`, or ValueError when it is anything more.
+
+    The address is written into telnet command lines and into margeServerUrl, which the firmware
+    passes to a shell, so it is checked once, here, on the raw text: http or https, an IP address
+    or a host name, an optional port, nothing else. No path, query, user name, quote, space, line
+    break or shell character gets through. What comes back is the canonical spelling every later
+    step writes and compares against.
+    """
+    match = _SERVICE.fullmatch(text)
+    if match is None:
+        raise ValueError(f"service address {text!r} must be http(s)://host[:port] and nothing "
+                         f"else")
+    scheme, host, port = match.groups()
+    try:
+        canonical_host = _service_host(host)
+    except ValueError as exc:
+        raise ValueError(f"service address {text!r}: {exc}") from None
+    if port is not None and not 1 <= int(port) <= 65535:
+        raise ValueError(f"service address {text!r}: port {port} is not 1..65535")
+    return f"{scheme.lower()}://{canonical_host}" + (f":{int(port)}" if port is not None else "")
 
 
 def service_urls(service: str) -> ServiceUrls:

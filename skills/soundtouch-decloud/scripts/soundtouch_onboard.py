@@ -17,21 +17,21 @@ import json
 import sys
 import time
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import assert_never
 
 try:
     from soundtouch_core import (API_PORT, SSH_PORT, RadioSources, ServiceUrls, SpeakerError,
                                  build_enable_ssh_commands, build_url_commands, http_get,
-                                 http_get_any_status,
-                                 parse_sources, parse_urls, port_open, telnet_run)
+                                 http_get_any_status, parse_service,
+                                 parse_sources, parse_urls, port_open, service_urls, telnet_run)
 except ModuleNotFoundError:  # pragma: no cover - direct execution from another directory
     sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
     from soundtouch_core import (API_PORT, SSH_PORT, RadioSources, ServiceUrls, SpeakerError,
                                  build_enable_ssh_commands, build_url_commands, http_get,
-                                 http_get_any_status,
-                                 parse_sources, parse_urls, port_open, telnet_run)
+                                 http_get_any_status, parse_service,
+                                 parse_sources, parse_urls, port_open, service_urls, telnet_run)
 
 __all__ = ["Command", "MigrationVerdict", "NowPlaying", "build_parser", "migration_verdict",
            "account_uuid", "wait_down", "wait_up", "wait_port", "main"]
@@ -122,24 +122,40 @@ class NowPlaying:
 
 @dataclass(frozen=True)
 class MigrationVerdict:
-    """Is this speaker fully migrated, and if not, what is wrong with it?"""
+    """Is this speaker fully migrated, and if not, what is wrong with it?
+
+    `expected` is what the service address given asks for, None when none was given. Without it
+    a speaker still pointing at an OLD local service passes every other test: no cloud URL, no
+    shell text, nothing missing.
+    """
 
     urls: ServiceUrls
+    expected: ServiceUrls | None = None
+
+    def not_as_written(self) -> dict[str, dict[str, str]]:
+        """The fields that hold another value than `expected` names, as want and have."""
+        if self.expected is None:
+            return {}
+        return {field.value: {"want": want, "have": self.urls.get(field)}
+                for field, want in self.expected.values.items() if self.urls.get(field) != want}
 
     @property
     def ok(self) -> bool:
         """An empty read is not a pass: nothing read means nothing proven."""
         return (bool(self.urls) and not self.urls.cloud_leftovers()
-                and not self.urls.injected() and not self.urls.missing())
+                and not self.urls.injected() and not self.urls.missing()
+                and not self.not_as_written())
 
     def to_json(self) -> dict[str, object]:
-        return {
+        out: dict[str, object] = {
             "urls": self.urls.to_json(),
             "cloud_leftovers": self.urls.cloud_leftovers().to_json(),
             "still_injected": self.urls.injected().to_json(),
             "missing": [field.value for field in self.urls.missing()],
-            "ok": self.ok,
         }
+        if self.expected is not None:
+            out["not_as_written"] = self.not_as_written()
+        return out | {"ok": self.ok}
 
 
 @dataclass(frozen=True)
@@ -198,9 +214,9 @@ def account_uuid(ip: str) -> str:
     return parse_account_uuid(http_get(f"http://{ip}:{API_PORT}/info"))
 
 
-def migration_verdict(urls: ServiceUrls) -> MigrationVerdict:
-    """Is this speaker fully migrated, and if not, what is wrong with it?"""
-    return MigrationVerdict(urls)
+def migration_verdict(urls: ServiceUrls, service: str | None = None) -> MigrationVerdict:
+    """Is this speaker fully migrated - and, given the service address, migrated to IT?"""
+    return MigrationVerdict(urls, None if service is None else service_urls(service))
 
 
 def wait_down(ip: str, limit: float = 60.0) -> float | None:
@@ -291,7 +307,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--ip", required=True)
-    parser.add_argument("--service", help="AfterTouch base URL (needed for migrate and enable-ssh)")
+    parser.add_argument("--service", help="AfterTouch base URL, http(s)://host[:port] and nothing "
+                        "else (needed for migrate and enable-ssh; with state, the URLs are "
+                        "judged against it)")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("state")
     p_mig = sub.add_parser("migrate", help="rewrite the four service URLs")
@@ -326,13 +344,13 @@ def _emit(command: Command, ok: bool, data: dict[str, object], code: int = 1) ->
     return 0 if ok else code
 
 
-def _read_verdict(ip: str) -> MigrationVerdict:
+def _read_verdict(ip: str, service: str | None) -> MigrationVerdict:
     reply = telnet_run(ip, ["getpdo CurrentSystemConfiguration"])[0]
-    return migration_verdict(parse_urls(reply.reply))
+    return migration_verdict(parse_urls(reply.reply), service)
 
 
 def _cmd_state(opts: Options) -> int:
-    verdict = _read_verdict(opts.ip)
+    verdict = _read_verdict(opts.ip, opts.service)
     sources = parse_sources(http_get(f"http://{opts.ip}:{API_PORT}/sources"))
     return _emit(opts.command, verdict.ok, {**verdict.to_json(), "sources": sources.to_json()})
 
@@ -346,7 +364,7 @@ def _cmd_migrate(opts: Options) -> int:
                       "note": "re-run with --confirm. The speaker must be restarted "
                               "afterwards for the radio sources to mount."})
     replies = telnet_run(opts.ip, build_url_commands(opts.service))
-    verdict = _read_verdict(opts.ip)
+    verdict = _read_verdict(opts.ip, opts.service)
     truncated = [r.cmd for r in replies if not r.complete]
     return _emit(opts.command, verdict.ok and not truncated, {
         **verdict.to_json(),
@@ -533,6 +551,11 @@ def _emit_stuck(opts: Options, watch: PlayWatch) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     opts = Options.from_namespace(build_parser().parse_args(argv))
+    if opts.service is not None:
+        try:
+            opts = replace(opts, service=parse_service(opts.service))
+        except ValueError as exc:
+            return _emit(opts.command, False, {"error": f"--service: {exc}"}, code=2)
     try:
         match opts.command:
             case Command.STATE:

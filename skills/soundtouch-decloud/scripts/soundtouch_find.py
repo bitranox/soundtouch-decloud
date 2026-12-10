@@ -24,16 +24,16 @@ try:
                                  RadioSource, RadioSources, RegistryCheck, RegistryVerdict,
                                  ServiceUrls,
                                  SpeakerError, UrlField, clock_state, http_date_header, http_get,
-                                 parse_presets, parse_sources, parse_urls, port_open,
-                                 json_list, json_object, registry_verdict, telnet_run)
+                                 parse_presets, parse_service, parse_sources, parse_urls,
+                                 port_open, json_list, json_object, registry_verdict, telnet_run)
 except ModuleNotFoundError:  # pragma: no cover - direct execution from another directory
     sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
     from soundtouch_core import (API_PORT, SSH_PORT, TELNET_PORT, ClockState, ClockVerdict,
                                  RadioSource, RadioSources, RegistryCheck, RegistryVerdict,
                                  ServiceUrls,
                                  SpeakerError, UrlField, clock_state, http_date_header, http_get,
-                                 parse_presets, parse_sources, parse_urls, port_open,
-                                 json_list, json_object, registry_verdict, telnet_run)
+                                 parse_presets, parse_service, parse_sources, parse_urls,
+                                 port_open, json_list, json_object, registry_verdict, telnet_run)
 
 __all__ = ["DeviceInfo", "DiscoveredDevice", "SpeakerState", "SpeakerVerdict", "account_inferred",
            "build_parser", "classify", "describe_state", "parse_info", "speaker_state", "main"]
@@ -353,7 +353,13 @@ def main(argv: list[str] | None = None) -> int:
     targets = list(args.ip)
     if args.service:
         try:
-            devices = _discover(args.service)
+            service = parse_service(args.service)
+        except ValueError as exc:
+            print(json.dumps({"ok": False, "command": "find",
+                              "data": {"error": f"--service: {exc}"}}, indent=2))
+            return 2
+        try:
+            devices = _discover(service)
         except SpeakerError as exc:
             print(json.dumps({"ok": False, "command": "find", "data": {"error": str(exc)}}, indent=2))
             return 2

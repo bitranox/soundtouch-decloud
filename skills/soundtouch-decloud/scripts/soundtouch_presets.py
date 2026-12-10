@@ -38,14 +38,16 @@ try:
                                  RadioSource, SpeakerError, StreamKind, classify_stream,
                                  harvest_presets, http_get, orion_location, parse_presets,
                                  parse_sources, playlist_targets, relative_orion_location,
-                                 json_list, json_object, relativize_plan, slots_to_write)
+                                 json_list, json_object, parse_service, relativize_plan,
+                                 slots_to_write)
 except ModuleNotFoundError:  # pragma: no cover - direct execution from another directory
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     from soundtouch_core import (API_PORT, PLAYBACK_PATH, ContentItemType, PresetEntry,
                                  RadioSource, SpeakerError, StreamKind, classify_stream,
                                  harvest_presets, http_get, orion_location, parse_presets,
                                  parse_sources, playlist_targets, relative_orion_location,
-                                 json_list, json_object, relativize_plan, slots_to_write)
+                                 json_list, json_object, parse_service, relativize_plan,
+                                 slots_to_write)
 
 REQUIRED_FIELDS = ("buttonNumber", "name", "location")
 # A kept entry (an album, a library track) is not a stream, so fetching it proves nothing. It is
@@ -423,6 +425,11 @@ def _check_or_restore(args: argparse.Namespace, cmd: Command, emit: Emit) -> int
     if cmd == Command.RESTORE and args.absolute and not args.service:
         return emit(False, {"error": "--absolute writes the service host into each preset, so it "
                                      "needs --service"}, code=2)
+    if cmd == Command.RESTORE and args.service:
+        try:
+            args.service = parse_service(args.service)
+        except ValueError as exc:
+            return emit(False, {"error": f"--service: {exc}"}, code=2)
     try:
         wanted = load_template(args.template)
     except (OSError, ValueError) as exc:

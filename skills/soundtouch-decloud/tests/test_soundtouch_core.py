@@ -680,3 +680,52 @@ def test_without_local_internet_radio_the_radio_is_not_ready():
 def test_a_speaker_listing_no_radio_source_is_not_ready():
     assert C.parse_sources('<sources deviceID="00005E005300"></sources>').radio_ready() is False
     assert C.RadioSources({}).radio_ready() is False
+
+
+# --- the service address, parsed once at the CLI edge ---------------------------------------
+
+
+@pytest.mark.parametrize(("given", "canonical"), [
+    ("http://192.0.2.10:8000", "http://192.0.2.10:8000"),
+    ("http://192.0.2.10:8000/", "http://192.0.2.10:8000"),
+    ("HTTP://Service.Example:8000", "http://service.example:8000"),
+    ("https://soundtouch-svc.lan", "https://soundtouch-svc.lan"),
+    ("http://127.0.0.1:8000", "http://127.0.0.1:8000"),
+    ("http://[2001:db8::10]:8000", "http://[2001:db8::10]:8000"),
+])
+def test_a_plain_service_address_is_accepted_in_its_canonical_form(given: str, canonical: str) -> None:
+    assert C.parse_service(given) == canonical
+
+
+@pytest.mark.parametrize("given", [
+    'http://192.0.2.10:8000"\r\nsys reboot\r\n"$(reboot)',  # a second telnet command, shell text
+    "http://192.0.2.10:8000\r\nsys reboot",
+    'http://192.0.2.10:8000"',
+    "http://192.0.2.10:8000 ",
+    " http://192.0.2.10:8000",
+    "http://192.0.2.10:8000;touch /tmp/x",
+    "http://192.0.2.10:8000/$(reboot)",
+    "http://192.0.2.10:8000/path",
+    "http://192.0.2.10:8000?x=1",
+    "http://192.0.2.10:8000#frag",
+    "http://user@192.0.2.10:8000",
+    "http://192.0.2.10:8000\\@evil.example",
+    "http://192.0.2.10:99999",
+    "http://192.0.2.10:",
+    "ftp://192.0.2.10:8000",
+    "192.0.2.10:8000",
+    "http://",
+    "http://2130706433:8000",  # one-number address: not what a reader of the text sees
+    "http://0x7f.1:8000",
+    "http://192.0.2.256:8000",
+    "http://localhost.:8000",
+    "http://-bad-.example:8000",
+    "http://bad_name.example:8000",
+    "http://caf" + chr(0xE9) + ".example:8000",
+    "http://192.0.2.10:8" + chr(0x0662) + "00",
+])
+def test_anything_but_scheme_host_and_port_is_refused(given: str) -> None:
+    """The value is written into telnet command lines and into a field the firmware hands to a
+    shell, so a quote, a line break or shell text in it reaches the speaker."""
+    with pytest.raises(ValueError, match="service"):
+        C.parse_service(given)

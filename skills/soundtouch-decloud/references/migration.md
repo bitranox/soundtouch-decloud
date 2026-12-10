@@ -34,11 +34,19 @@ The skill's own command writes them in that order and reads the result back from
 uv run scripts/soundtouch_onboard.py --ip <speaker-ip> --service http://<service-host>:8000 migrate --confirm
 ```
 
+`--service` must be `http(s)://host[:port]` and nothing else: an IP address or a host name, an
+optional port, no path, no quote, no space. Anything more is refused with exit 2 before a single
+command is sent, because the value goes into telnet command lines and into a field the firmware
+hands to a shell.
+
 Without `--confirm` it only prints the commands it would send (`would_run`). With it, the envelope
-carries the `getpdo` read-back (`urls`, `cloud_leftovers`, `still_injected`, `missing`) plus every
-telnet reply, and `ok` is true, exit 0, only when all four URLs are present, none names the Bose
-cloud, none carries a `;`, and every reply reached the prompt. That read-back is the LIVE
-configuration; run `reboot --confirm` next.
+carries the `getpdo` read-back (`urls`, `cloud_leftovers`, `still_injected`, `missing`,
+`not_as_written`) plus every telnet reply, and `ok` is true, exit 0, only when all four URLs are
+present, each one is exactly the value written for `--service`, none names the Bose cloud, none
+carries a `;`, and every reply reached the prompt. `not_as_written` lists each field whose
+read-back differs from what was written, as `want` and `have`: a speaker that kept an OLD local
+service address shows up there and nowhere else. That read-back is the LIVE configuration; run
+`reboot --confirm` next.
 
 The service can do the same:
 
@@ -75,7 +83,8 @@ Any `bose.com`, `bose.io` or `bosecm.com` still present means the migration is i
 any `;` in a value, which means an injection was never cleaned up, and so does a field that is not
 listed at all. `uv run scripts/soundtouch_onboard.py --ip <speaker-ip> state` does this read for
 you: it reports `cloud_leftovers`, `still_injected` and `missing` alongside the radio `sources`, and
-exits 0 only when all three are empty.
+exits 0 only when all three are empty. Given `--service` as well, it also reports `not_as_written`
+and exits 0 only when every URL is the one that service asks for.
 
 ## Reboot, then wait
 

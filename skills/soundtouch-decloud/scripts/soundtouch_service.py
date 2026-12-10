@@ -28,6 +28,7 @@ try:
         http_get,
         json_list,
         json_object,
+        parse_service,
         registry_verdict,
     )
 except ModuleNotFoundError:  # pragma: no cover - direct execution from another directory
@@ -38,6 +39,7 @@ except ModuleNotFoundError:  # pragma: no cover - direct execution from another 
         http_get,
         json_list,
         json_object,
+        parse_service,
         registry_verdict,
     )
 
@@ -320,7 +322,10 @@ def _render(args: argparse.Namespace) -> int:
 
 
 def _health(args: argparse.Namespace) -> int:
-    service: str = args.service
+    try:
+        service = parse_service(args.service)
+    except ValueError as exc:
+        return _emit(Command.HEALTH, False, {"error": f"--service: {exc}"}, code=2)
     try:
         body = http_get(f"{service.rstrip('/')}/api/setup/devices")
     except SpeakerError as exc:

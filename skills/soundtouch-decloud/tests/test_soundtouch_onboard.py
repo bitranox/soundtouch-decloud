@@ -2,6 +2,7 @@
 import json
 import threading
 from collections.abc import Callable, Iterator
+from typing import Any
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -357,3 +358,87 @@ def test_a_refused_key_press_answers_with_an_envelope_not_a_traceback(
     assert out["ok"] is False and out["command"] == "play"
     # The refusal reaches the owner as the speaker's own answer, not as a generic failure.
     assert "/key" in out["data"]["error"] and "500" in out["data"]["error"]
+
+
+# --- migrate and state through main ----------------------------------------------------------
+
+
+def getpdo(urls: dict[UrlField, str]) -> str:
+    """A getpdo CurrentSystemConfiguration reply as the speaker prints it: value on the next line."""
+    body = "".join(f'  {field} {{\n    text: "{value}"\n  }}\n' for field, value in urls.items())
+    return f"->getpdo CurrentSystemConfiguration\nCurrentSystemConfiguration {{\n{body}}}\n->"
+
+
+class TelnetSpeaker:
+    """The diagnostic port at its edge: records every command, answers getpdo with `urls`."""
+
+    def __init__(self, urls: dict[UrlField, str], *, complete: bool = True) -> None:
+        self.urls = urls
+        self.complete = complete
+        self.sent: list[str] = []
+
+    def run(self, _ip: str, commands: list[str]) -> list[TelnetReply]:
+        self.sent += commands
+        return [TelnetReply(cmd=c, reply=getpdo(self.urls) if c.startswith("getpdo") else "->",
+                            complete=self.complete) for c in commands]
+
+
+def _migrate(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+             speaker: TelnetSpeaker, *argv: str) -> tuple[int, Any]:
+    monkeypatch.setattr(O, "telnet_run", speaker.run)
+    monkeypatch.setattr(O.time, "sleep", _no_sleep)
+    rc = O.main(["--ip", "192.0.2.31", *argv])
+    return rc, json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("service", [
+    'http://192.0.2.10:8000"\r\nsys reboot\r\n"$(reboot)',
+    "http://192.0.2.10:8000/$(reboot)",
+    "http://192.0.2.10:8000 ",
+])
+def test_migrate_refuses_a_service_address_that_is_not_scheme_host_port(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], service: str) -> None:
+    """A quote or line break in --service is a second telnet command; nothing may be sent."""
+    speaker = TelnetSpeaker(LOCAL)
+    rc, out = _migrate(monkeypatch, capsys, speaker, "--service", service, "migrate", "--confirm")
+    assert rc == 2 and out["ok"] is False
+    assert "--service" in out["data"]["error"]
+    assert speaker.sent == []
+
+
+def test_migrate_writes_the_canonical_service_address(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    speaker = TelnetSpeaker(LOCAL)
+    rc, out = _migrate(monkeypatch, capsys, speaker, "--service", "HTTP://192.0.2.10:8000/",
+                       "migrate", "--confirm")
+    assert rc == 0, out
+    assert speaker.sent[0] == 'sys configuration margeServerUrl "http://192.0.2.10:8000"'
+
+
+def test_migrate_is_a_no_when_the_read_back_names_another_service(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """A write that did not land on a speaker that already pointed at an OLD local service reads
+    back with no cloud URL, no shell text and no missing field: only the address gives it away."""
+    old = {field: value.replace("192.0.2.10", "192.0.2.99") for field, value in LOCAL.items()}
+    rc, out = _migrate(monkeypatch, capsys, TelnetSpeaker(old),
+                       "--service", "http://192.0.2.10:8000", "migrate", "--confirm")
+    assert rc == 1 and out["ok"] is False
+    wrong = out["data"]["not_as_written"]
+    assert wrong["margeServerUrl"] == {"want": "http://192.0.2.10:8000",
+                                       "have": "http://192.0.2.99:8000"}
+
+
+def test_state_with_a_service_judges_the_urls_against_it(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    box = FakeBox()
+    monkeypatch.setattr(O, "http_get", box.get)
+    rc, out = _migrate(monkeypatch, capsys, TelnetSpeaker(LOCAL),
+                       "--service", "http://192.0.2.20:8000", "state")
+    assert rc == 1 and set(out["data"]["not_as_written"]) == set(UrlField)
+
+
+def test_the_verdict_against_a_service_adds_not_as_written_before_ok() -> None:
+    verdict = O.migration_verdict(_urls(), "http://192.0.2.10:8000")
+    assert list(verdict.to_json()) == [
+        "urls", "cloud_leftovers", "still_injected", "missing", "not_as_written", "ok"]
+    assert verdict.ok is True

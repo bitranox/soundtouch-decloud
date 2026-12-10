@@ -144,7 +144,7 @@ __all__ = [
     "ServiceUrls", "RadioSources", "TelnetReply", "RegistryCheck", "ClockState", "PresetItem",
     "Presets", "PresetEntry", "RelativizeStep",
     "URL_FIELDS", "RADIO_SOURCES",
-    "parse_urls", "parse_sources", "service_urls", "parse_service",
+    "parse_urls", "parse_sources", "service_urls", "parse_service", "canonical_host",
     "build_url_commands", "build_enable_ssh_commands", "SSH_INJECT", "orion_location", "ORION_PATH",
     "ORION_BASE_PATH", "ORION_STATION_PATH", "relative_orion_location", "relativize_plan",
     "registry_verdict",
@@ -385,8 +385,9 @@ _SERVICE = re.compile(r"(https?)://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::([0-9]
 _LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", re.ASCII)
 
 
-def _service_host(host: str) -> str:
-    """The host part of a service address, lower-cased, or ValueError naming what is wrong."""
+def canonical_host(host: str) -> str:
+    """An IP address ([bracketed] when IPv6) or an RFC 1123 host name, lower-cased; ValueError
+    naming what is wrong for anything else."""
     if host.startswith("["):
         return f"[{ipaddress.IPv6Address(host[1:-1])}]"
     labels = host.split(".")
@@ -414,12 +415,12 @@ def parse_service(text: str) -> str:
                          f"else")
     scheme, host, port = match.groups()
     try:
-        canonical_host = _service_host(host)
+        host_part = canonical_host(host)
     except ValueError as exc:
         raise ValueError(f"service address {text!r}: {exc}") from None
     if port is not None and not 1 <= int(port) <= 65535:
         raise ValueError(f"service address {text!r}: port {port} is not 1..65535")
-    return f"{scheme.lower()}://{canonical_host}" + (f":{int(port)}" if port is not None else "")
+    return f"{scheme.lower()}://{host_part}" + (f":{int(port)}" if port is not None else "")
 
 
 def service_urls(service: str) -> ServiceUrls:

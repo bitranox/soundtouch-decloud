@@ -89,12 +89,15 @@ Let the script write it, so the file and the guide cannot drift apart:
 uv run scripts/soundtouch_service.py render --host <service-host> --out docker-compose.yml
 ```
 
-It refuses a loopback address, and produces this:
+It refuses a loopback address, and anything in `--host` but an IP address or a host name (no
+`http://`, no port). `--version` must be an image tag and `--data-dir` may hold no control
+character. Every value it is given is written as a quoted string, so a password holding `#`,
+`: ` or `$` arrives in the service exactly as typed. It produces this:
 
 ```yaml
 services:
   soundtouch-service:
-    image: ghcr.io/gesellix/bose-soundtouch:latest
+    image: "ghcr.io/gesellix/bose-soundtouch:latest"
     container_name: soundtouch-service
     restart: unless-stopped
     network_mode: host
@@ -102,13 +105,13 @@ services:
       PORT: 8000
       HTTPS_PORT: 8443
       DATA_DIR: /app/data
-      SERVER_URL: http://192.0.2.10:8000
+      SERVER_URL: "http://192.0.2.10:8000"
       MGMT_USERNAME: admin
-      MGMT_PASSWORD: change_me!
+      MGMT_PASSWORD: "change_me!"
       RECORD_INTERACTIONS: "true"
       DISCOVERY_INTERVAL: 5m
     volumes:
-      - /opt/soundtouch/data:/app/data
+      - "/opt/soundtouch/data:/app/data"
 ```
 
 `192.0.2.10` stands for the pinned address from phase 2. It appears here AND in every speaker's

@@ -3,6 +3,8 @@
 The compose rules are the ones that silently produce a service which starts, answers HTTP and
 discovers nothing, so they are asserted rather than trusted.
 """
+import json
+
 import pytest
 import soundtouch_service as S
 
@@ -19,7 +21,7 @@ def test_render_never_emits_a_ports_block():
 
 def test_render_advertises_the_given_host_not_loopback():
     out = S.render_compose("192.0.2.10")
-    assert "SERVER_URL: http://192.0.2.10:8000" in out
+    assert 'SERVER_URL: "http://192.0.2.10:8000"' in out
     assert "127.0.0.1" not in out and "localhost" not in out
 
 
@@ -134,3 +136,64 @@ def test_the_device_listing_counts_every_entry_but_names_only_objects():
 
 def test_a_payload_that_is_not_a_list_is_not_a_device_listing():
     assert S.parse_devices({"name": "x"}) is None
+
+
+# --- what render writes into the YAML -------------------------------------------------------
+
+
+def _scalar(compose: str, key: str) -> str:
+    """The value of `key:` in the rendered text, read back as the YAML double-quoted scalar it is.
+
+    A JSON string is a valid YAML double-quoted scalar, so json.loads reads it exactly as compose
+    does; an unquoted value fails here instead of passing as text that compose reads differently.
+    """
+    line = next(line for line in compose.splitlines() if line.strip().startswith(f"{key}:"))
+    return json.loads(line.split(":", 1)[1].strip())
+
+
+@pytest.mark.parametrize("password", ["s3cret #2024", "a: b", "*abc", "true", "x$y", 'q"uo\\te'])
+def test_a_password_survives_the_yaml_exactly(password: str) -> None:
+    """Unquoted, '#' starts a comment (a shorter password, silently), ': ' and '*' break the file,
+    and 'true' becomes a boolean. A '$' is compose interpolation, so it is doubled."""
+    compose = S.render_compose("192.0.2.10", mgmt_password=password)
+    assert _scalar(compose, "MGMT_PASSWORD") == password.replace("$", "$$")
+
+
+def test_the_service_url_is_a_quoted_scalar() -> None:
+    assert _scalar(S.render_compose("192.0.2.10"), "SERVER_URL") == "http://192.0.2.10:8000"
+
+
+def test_an_ipv6_host_is_bracketed_in_the_service_url() -> None:
+    assert _scalar(S.render_compose("2001:db8::10"), "SERVER_URL") == "http://[2001:db8::10]:8000"
+
+
+@pytest.mark.parametrize("bad", [
+    "svc\n    privileged: true",  # a key injected into the service definition
+    "http://192.0.2.10",
+    "192.0.2.10:8000",
+    "192.0.2.10/x",
+    "nas example",
+    "nas.example.com#x",
+    "-nas.example.com",
+])
+def test_validate_host_refuses_anything_but_an_address_or_a_host_name(bad: str) -> None:
+    ok, _ = S.validate_host(bad)
+    assert ok is False
+
+
+@pytest.mark.parametrize("version", ["latest\n    privileged: true", "1.2 .3", "v1;x", ""])
+def test_render_refuses_a_version_that_is_not_a_tag(version: str) -> None:
+    with pytest.raises(ValueError, match="version"):
+        S.render_compose("192.0.2.10", version=version)
+
+
+@pytest.mark.parametrize("data_dir", ["/opt/x\n    privileged: true", "/opt/x\ty", ""])
+def test_render_refuses_a_data_dir_with_control_characters(data_dir: str) -> None:
+    with pytest.raises(ValueError, match="data"):
+        S.render_compose("192.0.2.10", data_dir=data_dir)
+
+
+def test_a_data_dir_with_spaces_is_written_as_one_quoted_entry() -> None:
+    compose = S.render_compose("192.0.2.10", data_dir="/srv/sound touch")
+    volume = compose.split("    volumes:\n", 1)[1].strip().removeprefix("- ")
+    assert json.loads(volume) == "/srv/sound touch:/app/data"

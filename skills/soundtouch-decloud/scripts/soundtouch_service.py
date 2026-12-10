@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -25,6 +26,7 @@ try:
     from soundtouch_core import (
         RegistryVerdict,
         SpeakerError,
+        canonical_host,
         http_get,
         json_list,
         json_object,
@@ -36,6 +38,7 @@ except ModuleNotFoundError:  # pragma: no cover - direct execution from another 
     from soundtouch_core import (
         RegistryVerdict,
         SpeakerError,
+        canonical_host,
         http_get,
         json_list,
         json_object,
@@ -164,6 +167,13 @@ def validate_host(host: str) -> tuple[bool, str]:
     except ValueError:
         if host in ("localhost", "localhost.localdomain"):
             return False, f"'{host}' {LOOPBACK_HINT}"
+        try:
+            canonical_host(host)
+        except ValueError:
+            # Written into the compose file, so anything but a bare address or name - a scheme, a
+            # port, a line break - would change what the file says rather than which host it names.
+            return False, (f"{host!r} is not an IP address or a host name; give the address "
+                           f"alone, without http:// or a port")
         return True, "hostname (make sure it resolves to the LAN address on every speaker)"
     if addr.is_loopback:
         return False, f"'{host}' {LOOPBACK_HINT}"
@@ -173,6 +183,22 @@ def validate_host(host: str) -> tuple[bool, str]:
 
 
 DEFAULT_MGMT_PASSWORD = "change_me!"  # what upstream ships, and publishes in its own docs
+
+# An image tag: what a registry accepts, and nothing that could end the line it is written on.
+_VERSION = re.compile(r"[A-Za-z0-9._-]{1,128}", re.ASCII)
+
+
+def _has_control(text: str) -> bool:
+    return any(ord(c) < 0x20 or ord(c) == 0x7F for c in text)
+
+
+def _scalar(value: str) -> str:
+    """A value as a YAML double-quoted scalar that compose reads back unchanged.
+
+    JSON's string syntax is valid YAML, so json.dumps quotes and escapes for YAML; the `$` is
+    doubled because compose interpolates `$name` in every value before using it.
+    """
+    return json.dumps(value.replace("$", "$$"))
 
 
 def render_compose(host: str, version: str = "latest", data_dir: str = "/opt/soundtouch/data",
@@ -200,24 +226,29 @@ def render_compose(host: str, version: str = "latest", data_dir: str = "/opt/sou
     ok, why = validate_host(host)
     if not ok:
         raise ValueError(why)
+    if not _VERSION.fullmatch(version):
+        raise ValueError(f"version {version!r} is not an image tag ([A-Za-z0-9._-], 1-128 chars)")
+    if not data_dir or _has_control(data_dir):
+        raise ValueError(f"data dir {data_dir!r} is empty or holds a control character")
+    url_host = f"[{host}]" if ":" in host else host
     net = ("    network_mode: host\n" if mode is Network.HOST
            else '    ports:\n      - "8000:8000"\n      - "8443:8443"\n')
     return f"""services:
   soundtouch-service:
-    image: ghcr.io/gesellix/bose-soundtouch:{version}
+    image: {_scalar(f"ghcr.io/gesellix/bose-soundtouch:{version}")}
     container_name: soundtouch-service
     restart: unless-stopped
 {net}    environment:
       PORT: 8000
       HTTPS_PORT: 8443
       DATA_DIR: /app/data
-      SERVER_URL: http://{host}:8000
+      SERVER_URL: {_scalar(f"http://{url_host}:8000")}
       MGMT_USERNAME: admin
-      MGMT_PASSWORD: {mgmt_password}
+      MGMT_PASSWORD: {_scalar(mgmt_password)}
       RECORD_INTERACTIONS: "true"
       DISCOVERY_INTERVAL: 5m
     volumes:
-      - {data_dir}:/app/data
+      - {_scalar(f"{data_dir}:/app/data")}
 """
 
 
@@ -252,7 +283,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser(Command.CHECK_DOCKER.value, help="is Docker and compose available")
     p_render = sub.add_parser(Command.RENDER.value, help="write the compose file")
-    p_render.add_argument("--host", required=True, help="address the speakers will call back to")
+    p_render.add_argument("--host", required=True,
+                          help="address the speakers will call back to: an IP address or a "
+                               "host name, without http:// or a port")
     p_render.add_argument("--version", default="latest")
     p_render.add_argument("--data-dir", default="/opt/soundtouch/data",
                           help="host directory holding the service's data")

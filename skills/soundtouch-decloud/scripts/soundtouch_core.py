@@ -900,7 +900,9 @@ def http_get(url: str, timeout: float = 8.0) -> str:
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 - scheme checked above
             return resp.read().decode("utf-8", "replace")
-    except OSError as exc:
+    except (OSError, http.client.HTTPException) as exc:
+        # A reply that is not HTTP at all (BadStatusLine, IncompleteRead) is an HTTPException, not
+        # an OSError; unmapped, it ends a command in a traceback rather than an envelope.
         raise SpeakerError(f"{url}: {exc}") from exc
 
 

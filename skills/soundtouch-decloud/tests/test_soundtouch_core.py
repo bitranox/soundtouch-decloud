@@ -9,9 +9,12 @@ import json
 import socket
 import threading
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pytest
 import soundtouch_core as C
+import soundtouch_onboard as O
+import soundtouch_presets as P
 from soundtouch_core import (
     ClockVerdict,
     PresetEntry,
@@ -729,3 +732,53 @@ def test_anything_but_scheme_host_and_port_is_refused(given: str) -> None:
     shell, so a quote, a line break or shell text in it reaches the speaker."""
     with pytest.raises(ValueError, match="service"):
         C.parse_service(given)
+
+
+# --- a reply that is not HTTP is a SpeakerError on every path, never a traceback ---------------
+
+
+def test_http_get_maps_a_reply_that_is_not_http_to_a_speaker_error(
+        speaker_answering_garbage: str) -> None:
+    """http.client raises BadStatusLine, an HTTPException and not an OSError."""
+    with pytest.raises(C.SpeakerError):
+        C.http_get(f"http://{speaker_answering_garbage}:{C.API_PORT}/info", timeout=3.0)
+
+
+def _awake(_url: str, timeout: float = 8.0) -> str:
+    return ('<nowPlaying source="LOCAL_INTERNET_RADIO"><itemName>X</itemName>'
+            "<playStatus>PLAY_STATE</playStatus></nowPlaying>")
+
+
+def test_play_answers_a_key_post_that_gets_no_http_reply_with_an_envelope(
+        speaker_answering_garbage: str, capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The key press is onboard's POST; a reply that is not HTTP there ended in a traceback."""
+    monkeypatch.setattr(O, "http_get_any_status", _awake)
+    rc = O.main(["--ip", speaker_answering_garbage, "play", "--expect", "Y", "--confirm",
+                 "--wait", "1"])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["ok"] is False and "/key" in out["data"]["error"]
+
+
+def _no_presets(_url: str, timeout: float = 8.0) -> str:
+    return "<presets></presets>"
+
+
+def _mounted(_ip: str) -> bool:
+    return True
+
+
+def test_restore_answers_a_reply_that_is_not_http_with_an_envelope(
+        speaker_answering_garbage: str, tmp_path: Path,
+        capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """storePreset is the presets POST; a reply that is not HTTP there ended in a traceback."""
+    monkeypatch.setattr(P, "radio_source_mounted", _mounted)
+    template = tmp_path / "t.json"
+    template.write_text(json.dumps({"presets": [{"buttonNumber": 1, "name": "A",
+                                                 "location": "https://a.example/s"}]}),
+                        encoding="utf-8")
+    monkeypatch.setattr(P, "http_get", _no_presets)
+    rc = P.main(["restore", "--ip", speaker_answering_garbage, "--template", str(template),
+                 "--confirm"])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["ok"] is False and "A:" in out["data"]["error"]

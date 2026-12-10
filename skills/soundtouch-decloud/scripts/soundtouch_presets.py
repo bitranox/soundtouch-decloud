@@ -25,6 +25,7 @@ Every subcommand prints a JSON envelope: exit 0 yes, 1 no, 2 error.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import pathlib
 import sys
@@ -289,11 +290,17 @@ def preset_xml(entry: PresetEntry, *, service: str = "") -> str:
 
 
 def _post_preset(ip: str, body: str) -> None:
-    """POST one `<preset id="N">...</preset>` body to the speaker's storePreset."""
-    req = urllib.request.Request(f"http://{ip}:{API_PORT}/storePreset", data=body.encode(),
-                                 method="POST")
-    with urllib.request.urlopen(req, timeout=15):  # noqa: S310 - fixed http URL built above
-        pass
+    """POST one `<preset id="N">...</preset>` body to the speaker's storePreset.
+
+    Every failure, a reply that is not HTTP included, is a SpeakerError like a failed read.
+    """
+    url = f"http://{ip}:{API_PORT}/storePreset"
+    req = urllib.request.Request(url, data=body.encode(), method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=15):  # noqa: S310 - fixed http URL built above
+            pass
+    except (OSError, http.client.HTTPException) as exc:
+        raise SpeakerError(f"{url}: {exc}") from exc
 
 
 def _store(ip: str, entry: PresetEntry, *, service: str = "") -> None:
@@ -490,7 +497,7 @@ def _restore(args: argparse.Namespace, todo: Sequence[PresetEntry], wanted: Sequ
         try:
             _store(args.ip, entry, service=args.service if args.absolute else "")
             wrote.append(entry.name)
-        except OSError as exc:
+        except SpeakerError as exc:
             return emit(False, {"wrote": wrote, "error": f"{entry.name}: {exc}"}, code=2)
         time.sleep(0.5)
     try:
@@ -571,7 +578,7 @@ def _relativize(ip: str, outdir: str, *, confirm: bool, emit: Emit) -> int:
     for step in plan:
         try:
             _post_preset(ip, step.body)
-        except OSError as exc:
+        except SpeakerError as exc:
             return emit(False, {"rewrote": rewrote, "error": f"button {step.button}: {exc}",
                                 "backup": saved.presets_path}, code=2)
         rewrote.append(step.button)

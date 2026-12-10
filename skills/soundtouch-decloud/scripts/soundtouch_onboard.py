@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import http.client
 import json
 import sys
 import time
@@ -273,7 +274,7 @@ def _post(ip: str, path: str, body: str) -> None:
     try:
         with urllib.request.urlopen(req, timeout=15):  # noqa: S310 - fixed http URL built above
             pass
-    except OSError as exc:
+    except (OSError, http.client.HTTPException) as exc:
         raise SpeakerError(f"{url}: {exc}") from exc
 
 

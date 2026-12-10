@@ -5,7 +5,6 @@ written against the payload shape the speaker actually returns rather than a tid
 """
 import base64
 import contextlib
-import dataclasses
 import json
 import socket
 import threading
@@ -750,12 +749,12 @@ def _awake(_url: str, timeout: float = 8.0) -> str:
             "<playStatus>PLAY_STATE</playStatus></nowPlaying>")
 
 
-def _link(**changes: object) -> C.SpeakerLink:
+def _link(*, get: C.HttpGet = C.http_get,
+          get_any_status: C.HttpGet = C.http_get_any_status) -> C.SpeakerLink:
     """The real calls, with the named ones replaced: the seam every script's run() takes."""
-    real = C.SpeakerLink(get=C.http_get, get_any_status=C.http_get_any_status,
+    return C.SpeakerLink(get=get, get_any_status=get_any_status,
                          post=C.speaker_post, telnet=C.telnet_run, port_open=C.port_open,
                          date_header=C.http_date_header)
-    return dataclasses.replace(real, **changes)  # pyright: ignore[reportArgumentType]
 
 
 def test_play_answers_a_key_post_that_gets_no_http_reply_with_an_envelope(

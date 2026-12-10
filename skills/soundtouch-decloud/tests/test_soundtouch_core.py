@@ -692,7 +692,7 @@ def test_a_speaker_listing_no_radio_source_is_not_ready():
     ("http://192.0.2.10:8000", "http://192.0.2.10:8000"),
     ("http://192.0.2.10:8000/", "http://192.0.2.10:8000"),
     ("HTTP://Service.Example:8000", "http://service.example:8000"),
-    ("https://soundtouch-svc.lan", "https://soundtouch-svc.lan"),
+    ("https://soundtouch-svc.example", "https://soundtouch-svc.example"),
     ("http://127.0.0.1:8000", "http://127.0.0.1:8000"),
     ("http://[2001:db8::10]:8000", "http://[2001:db8::10]:8000"),
 ])

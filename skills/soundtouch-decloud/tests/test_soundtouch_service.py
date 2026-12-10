@@ -194,6 +194,6 @@ def test_render_refuses_a_data_dir_with_control_characters(data_dir: str) -> Non
 
 
 def test_a_data_dir_with_spaces_is_written_as_one_quoted_entry() -> None:
-    compose = S.render_compose("192.0.2.10", data_dir="/srv/sound touch")
+    compose = S.render_compose("192.0.2.10", data_dir="/opt/sound touch")
     volume = compose.split("    volumes:\n", 1)[1].strip().removeprefix("- ")
-    assert json.loads(volume) == "/srv/sound touch:/app/data"
+    assert json.loads(volume) == "/opt/sound touch:/app/data"

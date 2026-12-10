@@ -31,6 +31,7 @@ try:
         RegistryVerdict,
         SpeakerError,
         canonical_host,
+        emit_envelope,
         http_get,
         json_list,
         json_object,
@@ -43,6 +44,7 @@ except ModuleNotFoundError:  # pragma: no cover - direct execution from another 
         RegistryVerdict,
         SpeakerError,
         canonical_host,
+        emit_envelope,
         http_get,
         json_list,
         json_object,
@@ -276,8 +278,7 @@ def _emit(command: Command, ok: bool, data: dict[str, object], code: int = 1) ->
     how to act on (Docker is not installed yet), 2 is an error that stopped the question being
     answered at all (the service could not be reached, the address was refused).
     """
-    print(json.dumps({"ok": ok, "command": command.value, "data": data}, indent=2))
-    return 0 if ok else code
+    return emit_envelope(command.value, ok, data, code=code)
 
 
 def build_parser() -> argparse.ArgumentParser:

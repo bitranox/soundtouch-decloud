@@ -40,7 +40,8 @@ from typing import Protocol
 try:
     from soundtouch_core import (API_PORT, PLAYBACK_PATH, ContentItemType, PresetEntry,
                                  RadioSource, SpeakerError, SpeakerLink, StreamKind,
-                                 classify_stream, harvest_presets, http_date_header, http_get,
+                                 classify_stream, emit_envelope, harvest_presets,
+                                 http_date_header, http_get,
                                  orion_location, parse_presets, port_open, speaker_post,
                                  telnet_run,
                                  parse_sources, playlist_targets, relative_orion_location,
@@ -50,7 +51,8 @@ except ModuleNotFoundError:  # pragma: no cover - direct execution from another 
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     from soundtouch_core import (API_PORT, PLAYBACK_PATH, ContentItemType, PresetEntry,
                                  RadioSource, SpeakerError, SpeakerLink, StreamKind,
-                                 classify_stream, harvest_presets, http_date_header, http_get,
+                                 classify_stream, emit_envelope, harvest_presets,
+                                 http_date_header, http_get,
                                  orion_location, parse_presets, port_open, speaker_post,
                                  telnet_run,
                                  parse_sources, playlist_targets, relative_orion_location,
@@ -564,8 +566,7 @@ def run(argv: list[str] | None = None, *, link: SpeakerLink | None = None) -> in
 
     def emit(ok: bool, data: dict[str, object], code: int = 1) -> int:
         """One JSON envelope on every path. 1 is a definite no, 2 is a question left unanswered."""
-        print(json.dumps({"ok": ok, "command": cmd.value, "data": data}, indent=2))
-        return 0 if ok else code
+        return emit_envelope(cmd.value, ok, data, code=code)
 
     if cmd == Command.HARVEST:
         return _harvest(args, emit)

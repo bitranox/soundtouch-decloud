@@ -39,7 +39,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import ipaddress
-import json
 import os
 import random
 import socket
@@ -50,6 +49,12 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
+
+try:
+    from soundtouch_core import emit_envelope
+except ModuleNotFoundError:  # pragma: no cover - direct execution from another directory
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
+    from soundtouch_core import emit_envelope
 
 __all__ = ["MAGIC_COOKIE", "MAX_OFFERS", "DhcpOffer", "DhcpTransport", "PoolVerdict", "UdpTransport",
            "build_discover", "build_parser", "discover", "honours_requested", "judge", "main",
@@ -312,8 +317,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _emit(ok: bool, data: dict[str, object], code: int) -> int:
-    print(json.dumps({"ok": ok, "command": "probe", "data": data}, indent=2))
-    return code
+    return emit_envelope("probe", ok, data, code=code)
 
 
 def _throwaway_mac() -> bytes:

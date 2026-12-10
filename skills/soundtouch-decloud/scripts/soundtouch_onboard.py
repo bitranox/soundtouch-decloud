@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import argparse
 import html
-import json
 import sys
 import time
 from dataclasses import dataclass, replace
@@ -28,6 +27,7 @@ from typing import assert_never
 try:
     from soundtouch_core import (API_PORT, SSH_PORT, RadioSources, ServiceUrls, SpeakerError,
                                  SpeakerLink, build_enable_ssh_commands, build_url_commands,
+                                 emit_envelope,
                                  http_date_header, http_get, http_get_any_status, parse_presets,
                                  parse_service, parse_sources, parse_urls, port_open,
                                  service_urls, speaker_post, telnet_run)
@@ -35,6 +35,7 @@ except ModuleNotFoundError:  # pragma: no cover - direct execution from another 
     sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
     from soundtouch_core import (API_PORT, SSH_PORT, RadioSources, ServiceUrls, SpeakerError,
                                  SpeakerLink, build_enable_ssh_commands, build_url_commands,
+                                 emit_envelope,
                                  http_date_header, http_get, http_get_any_status, parse_presets,
                                  parse_service, parse_sources, parse_urls, port_open,
                                  service_urls, speaker_post, telnet_run)
@@ -357,8 +358,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _emit(command: Command, ok: bool, data: dict[str, object], code: int = 1) -> int:
     """One JSON envelope on every path. 1 is a definite no, 2 is a question left unanswered."""
-    print(json.dumps({"ok": ok, "command": command.value, "data": data}, indent=2))
-    return 0 if ok else code
+    return emit_envelope(command.value, ok, data, code=code)
 
 
 def _read_verdict(ip: str, service: str | None, link: SpeakerLink) -> MigrationVerdict:

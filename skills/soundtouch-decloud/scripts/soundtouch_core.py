@@ -162,7 +162,7 @@ __all__ = [
     "classify_stream", "playlist_targets", "PLAYLIST_TYPES",
     "http_date_header", "clock_state", "CLOCK_TOLERANCE_S",
     "SpeakerError", "json_object", "json_list", "PromptSocket", "read_to_prompt",
-    "speaker_post", "SpeakerLink", "HttpGet", "SpeakerPost", "TelnetRun", "PortOpen", "DateHeader",
+    "emit_envelope", "speaker_post", "SpeakerLink", "HttpGet", "SpeakerPost", "TelnetRun", "PortOpen", "DateHeader",
 ]
 
 
@@ -939,6 +939,16 @@ def json_object(value: object) -> dict[str, object] | None:
     misuse of its values; JSON object keys are always strings, so this is the honest type.
     """
     return cast("dict[str, object]", value) if isinstance(value, dict) else None
+
+
+def emit_envelope(command: str, ok: bool, data: dict[str, object], *, code: int = 1) -> int:
+    """Print the one JSON envelope every script answers with, and return its exit code.
+
+    0 when ok; otherwise `code`, which separates a definite no (1) from a question left unanswered
+    (2). The preflight keeps its own copy: it must start on a Python too old to import this module.
+    """
+    print(json.dumps({"ok": ok, "command": command, "data": data}, indent=2))
+    return 0 if ok else code
 
 
 def json_list(value: object) -> list[object] | None:

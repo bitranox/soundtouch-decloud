@@ -28,7 +28,7 @@ from enum import StrEnum
 try:
     from soundtouch_core import (API_PORT, SSH_PORT, TELNET_PORT, ClockState, ClockVerdict,
                                  RadioSource, RadioSources, RegistryCheck, RegistryVerdict,
-                                 ServiceUrls, SpeakerLink,
+                                 ServiceUrls, SpeakerLink, emit_envelope,
                                  SpeakerError, UrlField, clock_state, http_date_header, http_get,
                                  parse_presets, parse_service, parse_sources, parse_urls,
                                  port_open, json_list, json_object, registry_verdict,
@@ -37,7 +37,7 @@ except ModuleNotFoundError:  # pragma: no cover - direct execution from another 
     sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
     from soundtouch_core import (API_PORT, SSH_PORT, TELNET_PORT, ClockState, ClockVerdict,
                                  RadioSource, RadioSources, RegistryCheck, RegistryVerdict,
-                                 ServiceUrls, SpeakerLink,
+                                 ServiceUrls, SpeakerLink, emit_envelope,
                                  SpeakerError, UrlField, clock_state, http_date_header, http_get,
                                  parse_presets, parse_service, parse_sources, parse_urls,
                                  port_open, json_list, json_object, registry_verdict,
@@ -425,14 +425,11 @@ def run(argv: list[str] | None = None, *, link: SpeakerLink | None = None) -> in
         try:
             service = parse_service(args.service)
         except ValueError as exc:
-            print(json.dumps({"ok": False, "command": "find",
-                              "data": {"error": f"--service: {exc}"}}, indent=2))
-            return 2
+            return emit_envelope("find", False, {"error": f"--service: {exc}"}, code=2)
         try:
             devices = _discover(service, link)
         except SpeakerError as exc:
-            print(json.dumps({"ok": False, "command": "find", "data": {"error": str(exc)}}, indent=2))
-            return 2
+            return emit_envelope("find", False, {"error": str(exc)}, code=2)
         data["discovered"] = [d.to_json() for d in devices]
         targets += [d.ip_address for d in devices if d.ip_address]
 
@@ -448,8 +445,7 @@ def run(argv: list[str] | None = None, *, link: SpeakerLink | None = None) -> in
     if not ok:
         data["next"] = ("At least one speaker did not answer. Ask the owner to press a button on "
                         "it, then run this again.")
-    print(json.dumps({"ok": ok, "command": "find", "data": data}, indent=2))
-    return 0 if ok else 1
+    return emit_envelope("find", ok, data)
 
 
 if __name__ == "__main__":

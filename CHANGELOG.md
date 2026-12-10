@@ -7,6 +7,73 @@ This repo is the skill's only home, so this file is the only version history it 
 
 ## [Unreleased]
 
+## [1.12.0] 2026-12-10
+
+### Changed
+
+- **`soundtouch_find.py` never says `ready` about something it could not read.** A failed telnet
+  read, a closed port 17000 or a registry it could not fetch now gives `unreadable`, and a new
+  `not_read` field names what was not read. The advice names the cause: a closed port 17000 is
+  permanent, so no reboot is suggested and `onboard play` is offered instead; an unreadable
+  registry points at the service (`soundtouch_service.py health`); only a failed read with the
+  port open says to wait 90 s and then reboot.
+- **`soundtouch_find.py` and `soundtouch_onboard.py` now judge a migration by the same rule.** A
+  URL field still holding injection text, a missing field or an empty URL read is
+  `needs-migration` in `find`, as it always was in `onboard`. The JSON adds `still_injected` and
+  `missing` when they are not empty.
+- **With `--service`, `find` compares each speaker's URLs with that service.** A speaker pointing
+  elsewhere reads the new verdict `other-service`, with the wanted and found values in
+  `other_service`. `onboard migrate` and `state` report the same comparison as `not_as_written`.
+- **`soundtouch_presets.py validate` calls a playlist unplayable.** A location that is an `.m3u`
+  or `.pls` is reported as `playlist` with the stream it lists in `resolved_to` and
+  `resolved_verdict`, because the speaker stores the playlist URL itself and never plays it.
+- **`backup` and `harvest` report how many presets they found and exit 1 on none.** The backup
+  files are still written, and the advice names both cases: a speaker still starting (wait 90 s,
+  run `backup` again) and one with no presets yet (`find` says `needs-presets`, or a factory
+  reset), whose empty backup is correct.
+- **`relativize` reads every rewritten button back.** A button that came back empty or holding
+  another stream is reported in `lost` or `changed`, and the run exits 1.
+- **`onboard play` proves the preset with something the key press caused.** A station that was
+  already playing, or the same station finishing its buffering, no longer counts. The proof is
+  `changed` (another station than before the press) or `preset-name` (the button stores exactly
+  the playing name), and the JSON shows the reading taken `before` the press.
+- **`--service` is checked where it enters every script.** It must be `http(s)://host[:port]` and
+  nothing else, or the script exits 2 before contacting anything. Where the address is written
+  into a speaker (`onboard migrate`, `enable-ssh`, `presets restore --absolute`) a loopback,
+  `localhost`, unspecified or multicast address is refused too, as `render` already did.
+- **`soundtouch_service.py render` checks its inputs and quotes every value.** `--host`,
+  `--version` and `--data-dir` are allowlisted, every value is written as a quoted YAML string,
+  and `$` is doubled for compose, so a password containing `#`, `: ` or `$` arrives intact.
+- **`soundtouch_dhcp.py` no longer reads a lost packet as "safe".** Each DISCOVER is sent up to
+  three times; a neighbour that got no offer while the other did reads `no-answer` (exit 2); and a
+  control asks two fresh clients for two free addresses to check the server honours requested
+  addresses. If it does not, the verdict is the new `cannot-tell` (exit 2), with the details in
+  `control` and `unanswered`.
+- **Every script declares `requires-python = ">=3.11"`** in its inline metadata, so `uv run`
+  picks a supported Python. The preflight reports the Python `uv run` will use. The DHCP check,
+  which runs under `sudo`, is now documented as
+  `sudo "$(uv python find '>=3.11')" scripts/soundtouch_dhcp.py ...`.
+- **CI tests Python 3.15** as well as 3.11 to 3.14.
+
+### Fixed
+
+- **A reply `http.client` cannot parse ends in the JSON envelope, not a traceback,** in every
+  script. A truncated reply from a speaker that is rebooting used to end a whole `find` survey.
+- **`validate` no longer stops on a SHOUTcast v1 station.** Its `ICY 200 OK` answer is the new
+  verdict `icy`, and an answer that is not HTTP at all is `unreadable`; the other rows are still
+  checked.
+- **Station and speaker names are unescaped.** `play --expect "Rock & Roll"` matches, and `find`
+  shows names as the owner typed them.
+- **References:** on AfterTouch v0.141.0 or later, running `pair-account` again files the
+  firmware-20 Wireless Link Adapter under its account, with its presets kept (migration.md,
+  access-and-rooting.md).
+
+### Internal
+
+- `soundtouch_core` gains `emit_envelope`, `parse_service`, `speaker_post` and the `SpeakerLink`
+  seam; `onboard`, `find` and `presets` take one in `run(argv, link=...)`, and a loopback telnet
+  test exercises the real `telnet_run` and `port_open`.
+
 ## [1.11.0] 2026-11-08
 
 ### Added

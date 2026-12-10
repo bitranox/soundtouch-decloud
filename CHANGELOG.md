@@ -7,6 +7,56 @@ This repo is the skill's only home, so this file is the only version history it 
 
 ## [Unreleased]
 
+## [1.13.0] 2026-12-11
+
+### Changed
+
+- **`soundtouch_service.py check-docker` and the preflight ask the Docker engine too.** They run
+  `docker info` as well as `docker compose version`, so Docker installed but not started, or a
+  user not yet in the `docker` group, now reads not ready (exit 1) with a hint, where it used to
+  read ready. `check-docker` gains the fields `daemon` and `daemon_error`.
+- **`soundtouch_presets.py restore` backs the presets up before its first write,** as
+  `relativize` does: four backup files in `--outdir` (new option, default `.`), named in a new
+  `backup` field. If that backup cannot be read, nothing is written and the command exits 2.
+- **`--ip` must be an IPv4 address** in `find`, `onboard` and `presets`. Anything else (a port, a
+  host name, a leading zero, IPv6, an empty value) exits 2 with an envelope naming `--ip`.
+- **Templates are checked more strictly.** A row's `source` must be `LOCAL_INTERNET_RADIO`,
+  `TUNEIN` or `RADIO_BROWSER`, its type `stationurl`, and `buttonNumber` a whole number (not
+  `true` or `1.0`); anything else exits 2. Every attribute value in the preset XML that is
+  written is now fully quoted.
+- **`soundtouch_service.py health` waits for a starting service.** A refused connection is asked
+  again for up to `--wait` seconds (new option, default 30, `0` asks once), so `health` run
+  right after `docker compose up` answers the question instead of failing. A service that is
+  down now takes up to that long to report; nothing but a refused connection is retried.
+- **A default port is dropped from `--service`.** `http://host:80` and `https://host:443` are
+  treated as `http://host` and `https://host`, as the registry check already did, so such an
+  address no longer reads `other-service` against itself. `render` refuses a bracketed IPv6
+  host instead of writing it with a second pair of brackets.
+- **`find` checks a speaker that does not answer in about 3 s instead of 9.** It asks port 8090
+  first and skips 22 and 17000 when that is closed; `ports` then shows those two as `null` (not
+  asked) instead of `false`. Nothing changes for a speaker that answers.
+
+### Fixed
+
+- **Every HTTP read is capped** at 1 MiB with a deadline for the whole answer, and a redirect is
+  followed only to http or https.
+- **A speaker that drops the telnet connection after `sys reboot` no longer fails `onboard
+  reboot`.** The reply counts as unfinished, and the command goes on to prove the reboot by
+  waiting for the speaker to go down and come back.
+- **`onboard play` keeps waiting through one failed read while the speaker wakes,** and a pressed
+  key is always released, even when the press itself failed.
+- **`validate` calls a stream server that closes without answering `dead` again,** as before
+  1.12.0, not `unreadable`.
+
+### Internal
+
+- CI gives the macOS runner the loopback addresses the fake speakers use, so those tests run
+  there instead of being skipped, and pytest prints every skip with its reason.
+- `scripts/check_repo.py` passes in a clone or worktree whose folder has another name when its
+  `origin` names this repo.
+- More tests for `check-docker`, the default-password warning, `parse_urls` and the registry
+  check; unused `URL_FIELDS` and `missing_streams` removed.
+
 ## [1.12.1] 2026-12-10
 
 ### Fixed

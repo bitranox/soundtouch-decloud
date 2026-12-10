@@ -277,12 +277,23 @@ service's address, and so does any button holding the legacy `/custom/v1/playbac
 button - after backing the speaker's presets up, and refuses while the radio source is not READY.
 It then reads the presets back and exits 0 only when every rewritten button is relative, still
 there and still plays the stream it played before; otherwise `still_absolute`, `lost` (the button
-came back empty) and `changed` (another stream, `before` and `after`) name the buttons, and the
-backup restores them. Without `--confirm` it only lists the buttons it would change:
+came back empty) and `changed` (another stream, `before` and `after`) name the buttons, and
+`backup` in the envelope names the presets file saved first. Without `--confirm` it only lists the
+buttons it would change:
 
 ```bash
 uv run scripts/soundtouch_presets.py relativize --ip <speaker-ip> --outdir ./backup
 uv run scripts/soundtouch_presets.py relativize --ip <speaker-ip> --outdir ./backup --confirm
+```
+
+A `lost` or `changed` button comes back from that backup in two steps: `harvest` turns the saved
+presets file into a template, and `restore` writes every button of it that the speaker does not
+hold (in the relative form, like any restore). A `still_absolute` button still plays its station;
+run `relativize` again for it.
+
+```bash
+uv run scripts/soundtouch_presets.py harvest --backup <backup-presets.xml> --out restore-me.json
+uv run scripts/soundtouch_presets.py restore --ip <speaker-ip> --template restore-me.json --confirm
 ```
 
 Check the registry first (`soundtouch_service.py health --service <service>`): a relative preset resolves through it,

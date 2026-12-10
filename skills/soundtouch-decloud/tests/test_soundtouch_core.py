@@ -696,6 +696,13 @@ def test_a_speaker_listing_no_radio_source_is_not_ready():
     ("https://soundtouch-svc.example", "https://soundtouch-svc.example"),
     ("http://127.0.0.1:8000", "http://127.0.0.1:8000"),
     ("http://[2001:db8::10]:8000", "http://[2001:db8::10]:8000"),
+    # A default port is dropped, so two spellings of one address compare equal, as they do in
+    # the registry check (R8-11); any other port is kept, a default one of the other scheme too.
+    ("http://192.0.2.10:80", "http://192.0.2.10"),
+    ("https://soundtouch-svc.example:443/", "https://soundtouch-svc.example"),
+    ("http://192.0.2.10:0080", "http://192.0.2.10"),
+    ("http://192.0.2.10:443", "http://192.0.2.10:443"),
+    ("https://192.0.2.10:80", "https://192.0.2.10:80"),
 ])
 def test_a_plain_service_address_is_accepted_in_its_canonical_form(given: str, canonical: str) -> None:
     assert C.parse_service(given) == canonical

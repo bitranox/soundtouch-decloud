@@ -487,7 +487,8 @@ def parse_service(text: str, *, written_to_speakers: bool = False) -> str:
     passes to a shell, so it is checked once, here, on the raw text: http or https, an IP address
     or a host name, an optional port, nothing else. No path, query, user name, quote, space, line
     break or shell character gets through. What comes back is the canonical spelling every later
-    step writes and compares against.
+    step writes and compares against: scheme and host lower-cased, no trailing slash, and no port
+    when it is the scheme's own (80 for http, 443 for https).
 
     `written_to_speakers` is for a command that WRITES the address into a speaker (onboard's
     migrate and enable-ssh, presets restore --absolute): there a loopback, unspecified or
@@ -510,7 +511,16 @@ def parse_service(text: str, *, written_to_speakers: bool = False) -> str:
     if unreachable is not None:
         raise ValueError(f"service address {text!r} is written into the speaker, where it would "
                          f"point the speaker at itself or at no host at all: {unreachable}")
-    return f"{scheme.lower()}://{host_part}" + (f":{int(port)}" if port is not None else "")
+    scheme = scheme.lower()
+    # The scheme's own port is dropped, so http://h:80 and http://h are one address here as they
+    # are in the registry check (_origin): find and onboard compare this text with what a speaker
+    # holds, and the speaker was migrated with one of the two spellings.
+    if port is None or int(port) == _DEFAULT_PORT[scheme]:
+        return f"{scheme}://{host_part}"
+    return f"{scheme}://{host_part}:{int(port)}"
+
+
+_DEFAULT_PORT = {"http": 80, "https": 443}
 
 
 def service_urls(service: str) -> ServiceUrls:

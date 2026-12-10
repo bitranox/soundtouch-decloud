@@ -40,8 +40,17 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install pytest
         run: python -m pip install --upgrade pip pytest
+      # The speaker fakes listen on 127.0.0.9 to 127.0.0.12, because the scripts call a speaker on
+      # its fixed ports (8090, 17000) and 127.0.0.1 may already have them. Linux and Windows route
+      # all of 127/8 to loopback; macOS gives lo0 only 127.0.0.1, so without these aliases every
+      # such test skips on the binding and the cell still reads green.
+      - name: Add the loopback addresses the speaker fakes use (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          for last in 9 10 11 12; do sudo ifconfig lo0 alias "127.0.0.$last" up; done
+      # -rs prints every skip with its reason, so a fake that could not bind shows in the log.
       - name: Run the tests
-        run: python -m pytest -q
+        run: python -m pytest -q -rs
 
   types:
     name: types (pyright strict)

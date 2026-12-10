@@ -176,7 +176,7 @@ def test_a_flood_of_offers_is_capped() -> None:
     assert len(offers) == D.MAX_OFFERS
 
 
-def _run(server: FakeServer, *, entry: str = "192.0.2.10 FAILED", platform: str = "linux",
+def _run(server: D.DhcpTransport, *, entry: str = "192.0.2.10 FAILED", platform: str = "linux",
          argv: Sequence[str] = ("probe", "--address", "192.0.2.10", "--dev", "eth0"),
          capsys: pytest.CaptureFixture[str]) -> tuple[int, dict[str, object]]:
     def runner(cmd: Sequence[str]) -> str:
@@ -192,13 +192,14 @@ def _data(body: dict[str, object]) -> dict[str, object]:
 
 
 def test_an_address_outside_the_pool_and_free_is_a_yes(capsys: pytest.CaptureFixture[str]) -> None:
-    server = FakeServer(lambda requested: [POOL_ADDRESS])
+    server = PoolServer(honours=True)
     rc, body = _run(server, capsys=capsys)
     assert rc == 0 and body["ok"] is True and body["command"] == "probe"
     assert _data(body)["verdict"] == "outside"
-    # The two neighbours, then the control: the address just offered, asked for by name.
+    # The two neighbours (each offered the pool's first free address, .100 and .101), then the
+    # control: two addresses above those, asked for by name from new clients, the higher first.
     assert [socket.inet_ntoa(_options(p)[50]) for p in server.sent] == [
-        "192.0.2.9", "192.0.2.11", POOL_ADDRESS]
+        "192.0.2.9", "192.0.2.11", "192.0.2.105", "192.0.2.103"]
     assert server.closed
 
 
@@ -300,13 +301,79 @@ def test_a_server_that_does_not_offer_back_what_it_just_offered_cannot_tell(
     assert rc == 2 and body["ok"] is False and data["verdict"] == "cannot-tell"
 
 
-def test_a_server_that_offers_back_what_it_offered_passes_the_control(
+class PoolServer:
+    """A DHCP server with the pool 192.0.2.100-199 that remembers what it offered each MAC.
+
+    It offers a MAC it has seen the same address again, as real servers keep a pending offer per
+    client. A new MAC gets the requested address when `honours` is set and that address is in the
+    pool and not yet offered to anyone; otherwise the pool's lowest address nobody holds.
+    """
+
+    def __init__(self, *, honours: bool) -> None:
+        self.honours = honours
+        self.held: dict[bytes, str] = {}
+        self.sent: list[bytes] = []
+        self.queue: list[bytes] = []
+        self.closed = False
+
+    def _pick(self, requested: str) -> str:
+        taken = set(self.held.values())
+        if self.honours and 100 <= int(requested.rsplit(".", 1)[1]) <= 199 and requested not in taken:
+            return requested
+        return next(f"192.0.2.{n}" for n in range(100, 200) if f"192.0.2.{n}" not in taken)
+
+    def send(self, packet: bytes) -> None:
+        self.sent.append(packet)
+        mac = packet[28:34]
+        if mac not in self.held:
+            self.held[mac] = self._pick(socket.inet_ntoa(_options(packet)[50]))
+        self.queue.append(_offer(int.from_bytes(packet[4:8], "big"), self.held[mac]))
+
+    def receive(self, timeout: float) -> bytes | None:
+        return self.queue.pop(0) if self.queue else None
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _probe_address(server: PoolServer, address: str,
+                   capsys: pytest.CaptureFixture[str]) -> tuple[int, dict[str, object]]:
+    return _run(server, argv=("probe", "--address", address, "--dev", "eth0"), capsys=capsys)
+
+
+def test_a_server_that_ignores_the_request_but_remembers_each_mac_cannot_tell(
         capsys: pytest.CaptureFixture[str]) -> None:
-    server = FakeServer(lambda requested: [requested if requested == POOL_ADDRESS else POOL_ADDRESS])
-    rc, body = _run(server, capsys=capsys)
-    assert rc == 0 and _data(body)["verdict"] == "outside"
-    asked_for = [socket.inet_ntoa(_options(p)[50]) for p in server.sent]
-    assert asked_for == ["192.0.2.9", "192.0.2.11", POOL_ADDRESS]
+    """Asked again from the same MAC, such a server offers back what it offered that MAC whatever
+    is requested, so a same-MAC control passes it and an address INSIDE its pool read "outside"."""
+    rc, body = _probe_address(PoolServer(honours=False), "192.0.2.150", capsys)
+    data = _data(body)
+    assert data["verdict"] == "cannot-tell" and rc == 2 and body["ok"] is False
+
+
+@pytest.mark.parametrize(("address", "verdict", "rc"), [
+    ("192.0.2.10", "outside", 0),
+    ("192.0.2.150", "inside", 1),
+    ("192.0.2.100", "inside", 1),    # the pool's first address: one neighbour is offered back
+])
+def test_a_server_that_honours_the_request_gets_the_real_answer(
+        address: str, verdict: str, rc: int, capsys: pytest.CaptureFixture[str]) -> None:
+    got_rc, body = _probe_address(PoolServer(honours=True), address, capsys)
+    assert (_data(body)["verdict"], got_rc) == (verdict, rc)
+
+
+def test_the_control_asks_new_clients_for_addresses_nobody_was_offered() -> None:
+    asked = {"192.0.2.9": _offered("192.0.2.100"), "192.0.2.11": _offered("192.0.2.101")}
+    assert D.control_addresses(asked, address="192.0.2.10") == ("192.0.2.105", "192.0.2.103")
+
+
+def test_at_the_top_of_the_network_the_control_goes_below_the_offers() -> None:
+    asked = {"192.0.2.9": _offered("192.0.2.252"), "192.0.2.11": _offered("192.0.2.251")}
+    assert D.control_addresses(asked, address="192.0.2.10") == ("192.0.2.247", "192.0.2.249")
+
+
+def test_without_room_on_either_side_there_is_no_control() -> None:
+    asked = {"192.0.2.3": _offered("192.0.2.3", "192.0.2.252"), "192.0.2.5": _offered("192.0.2.4")}
+    assert D.control_addresses(asked, address="192.0.2.4") is None
 
 
 def test_ping_runs_before_the_neighbour_table_is_read(capsys: pytest.CaptureFixture[str]) -> None:

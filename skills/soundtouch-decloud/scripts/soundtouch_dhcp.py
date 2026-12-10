@@ -20,10 +20,14 @@ are asked because one alone misjudges an address at the pool's end, and the addr
 never asked: a server skips an address that is already in use, so its answer would read "outside"
 whenever the service machine already holds it. A neighbour that got no offer at all, while the
 other did, leaves the question open (no-answer) rather than counting toward "outside". Before
-answering "outside" it checks that the server honours the requested address at all: it asks, by
-name and from the same MAC, for an address the server has just offered; a server that does not
-offer it back ignores the request, so its offers say nothing about the range (cannot-tell). No
-DHCPREQUEST follows, so nothing is leased. It also checks over ARP whether something already
+answering "outside" it needs positive evidence that the server honours the requested address at
+all, because one that ignores it never offers a neighbour back, whatever its range: from two NEW
+MACs it asks for two addresses near the ones it was offered that nobody was offered yet, against
+the direction the offers ran (above them the higher one first, below them the lower one first). A
+server that ignores the request offers each new client its own next pick, which cannot be both of
+those in that order; only when both come back does "outside" stand, else cannot-tell. Asking from
+the SAME MAC would prove nothing: a server keeps its pending offer per client and offers it back
+whatever is requested. No DHCPREQUEST follows, so nothing is leased. It also checks over ARP whether something already
 answers on the address. A server asked for an
 address off its own network offers from its pool instead, which alone would read as "outside", so
 the subnet mask in its offers decides that case: the address must lie in the network they name.
@@ -59,7 +63,7 @@ except ModuleNotFoundError:  # pragma: no cover - direct execution from another 
     from soundtouch_core import emit_envelope
 
 __all__ = ["MAGIC_COOKIE", "MAX_OFFERS", "DhcpOffer", "DhcpTransport", "PoolVerdict", "UdpTransport",
-           "build_discover", "build_parser", "discover", "honours_requested", "judge", "main",
+           "build_discover", "build_parser", "control_addresses", "discover", "honours_requested", "judge", "main",
            "neighbour_in_use",
            "neighbours", "parse_offer", "run"]
 
@@ -105,10 +109,10 @@ ADVICE = {
                             "two neighbours of {address}. Run it again; if it stays this way, check "
                             "the interface name and that this machine is on the speakers' network, "
                             "or read the range from the router's DHCP page."),
-    PoolVerdict.CANNOT_TELL: ("The DHCP server did not offer back an address it had just offered "
-                              "when asked for it by name, so it ignores the requested address and "
-                              "its offers say nothing about its range. Read the range from the "
-                              "router's DHCP page."),
+    PoolVerdict.CANNOT_TELL: ("Asked by new clients for two free-looking addresses in its pool, the "
+                              "DHCP server did not offer exactly those: it ignores the requested "
+                              "address (or those two are taken), so its offers say nothing about "
+                              "its range. Read the range from the router's DHCP page."),
 }
 
 
@@ -326,18 +330,53 @@ def _throwaway_mac() -> bytes:
     return bytes([0x02, 0, 0]) + os.urandom(3)
 
 
-def honours_requested(transport: DhcpTransport, asked: Mapping[str, Sequence[DhcpOffer]],
-                      macs: Mapping[str, bytes]) -> dict[str, object]:
-    """Does the server offer an address it just offered when asked for it by name?
+def _is_host(value: int, networks: Sequence[ipaddress.IPv4Network], near: int) -> bool:
+    """A usable host address: in a served network when the offers named one, else in `near`'s /24."""
+    if not 0 <= value <= 0xFFFFFFFF:
+        return False
+    ip = ipaddress.IPv4Address(value)
+    if networks:
+        return any(ip in net and ip not in (net.network_address, net.broadcast_address)
+                   for net in networks)
+    return value >> 8 == near >> 8 and 0 < value & 0xFF < 255
+
+
+def control_addresses(asked: Mapping[str, Sequence[DhcpOffer]], *,
+                      address: str) -> tuple[str, str] | None:
+    """The two addresses the control asks for, in the order it asks; None when there is no room.
+
+    Two steps above the highest offer, asked from the top down, else two steps below the lowest,
+    asked from the bottom up: never an address already offered, the probed one or a neighbour, so
+    neither can come back as a pending offer, and against the direction a server that picks its own
+    addresses in order hands them out.
+    """
+    offered = sorted({int(ipaddress.IPv4Address(o.yiaddr)) for offers in asked.values() for o in offers})
+    if not offered:
+        return None
+    skip = {int(ipaddress.IPv4Address(a)) for a in (address, *asked)} | set(offered)
+    networks = served_networks(asked)
+    for pair in ((offered[-1] + 4, offered[-1] + 2), (offered[0] - 4, offered[0] - 2)):
+        if all(n not in skip and _is_host(n, networks, offered[0]) for n in pair):
+            return str(ipaddress.IPv4Address(pair[0])), str(ipaddress.IPv4Address(pair[1]))
+    return None
+
+
+def honours_requested(transport: DhcpTransport, asked: Mapping[str, Sequence[DhcpOffer]], *,
+                      address: str) -> dict[str, object]:
+    """Positive evidence that the server offers the address a client asks for.
 
     Every "outside" rests on the server honouring option 50: one that ignores it never offers a
-    neighbour back, whatever its range. So the control re-requests, from the same MAC, the first
-    address it offered, and records whether that comes back.
+    neighbour back, whatever its range. Each control address is asked for from a new MAC, so no
+    pending offer can answer it, and "honoured" needs both to come back exactly.
     """
-    neighbour, offer = next((n, o[0]) for n, o in asked.items() if o)
-    again = discover(transport, offer.yiaddr, xid=random.getrandbits(32), mac=macs[neighbour])
-    return {"requested": offer.yiaddr, "offered": [o.yiaddr for o in again],
-            "honoured": any(o.yiaddr == offer.yiaddr for o in again)}
+    pair = control_addresses(asked, address=address)
+    if pair is None:
+        return {"requested": [], "offered": [], "honoured": False}
+    answers = [discover(transport, wanted, xid=random.getrandbits(32), mac=_throwaway_mac())
+               for wanted in pair]
+    return {"requested": list(pair), "offered": [[o.yiaddr for o in got] for got in answers],
+            "honoured": all(any(o.yiaddr == wanted for o in got)
+                            for wanted, got in zip(pair, answers, strict=True))}
 
 
 def _probe(address: str, dev: str, transport: DhcpTransport,
@@ -350,7 +389,7 @@ def _probe(address: str, dev: str, transport: DhcpTransport,
     verdict = judge(asked, address=address, in_use=neighbour_in_use(entry))
     control: dict[str, object] | None = None
     if verdict == PoolVerdict.OUTSIDE:
-        control = honours_requested(transport, asked, macs)
+        control = honours_requested(transport, asked, address=address)
         if not control["honoured"]:
             verdict = PoolVerdict.CANNOT_TELL
     network = ", ".join(str(net) for net in served_networks(asked)) or None

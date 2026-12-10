@@ -268,8 +268,11 @@ uv run scripts/soundtouch_presets.py restore --ip <speaker-ip> --template <speak
 Presets saved before AfterTouch v0.138.0, or written with `restore --absolute`, name the
 service's address, and so does any button holding the legacy `/custom/v1/playback` form.
 `relativize` stores each such button again in the relative form - same station, name, picture and
-button - after backing the speaker's presets up, and refuses while the radio source is not READY. Without `--confirm` it only lists the
-buttons it would change:
+button - after backing the speaker's presets up, and refuses while the radio source is not READY.
+It then reads the presets back and exits 0 only when every rewritten button is relative, still
+there and still plays the stream it played before; otherwise `still_absolute`, `lost` (the button
+came back empty) and `changed` (another stream, `before` and `after`) name the buttons, and the
+backup restores them. Without `--confirm` it only lists the buttons it would change:
 
 ```bash
 uv run scripts/soundtouch_presets.py relativize --ip <speaker-ip> --outdir ./backup

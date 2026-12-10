@@ -3,7 +3,7 @@ import dataclasses
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import pytest
 import soundtouch_core as C
@@ -364,3 +364,88 @@ def test_a_harvest_of_zero_presets_is_a_no(tmp_path: Path, capsys: pytest.Captur
     out = json.loads(capsys.readouterr().out)
     assert (rc, out["ok"], out["data"]["presets"]) == (1, False, 0)
     assert "no presets" in out["data"]["next"]
+
+
+# --- relativize reads back what it wrote, button by button ------------------------------------
+
+
+class LosingSpeaker(FakeSpeaker):
+    """Accepts the write and then reports the button empty, as a wipe mid-write leaves it."""
+
+    def post(self, ip: str, body: str) -> None:
+        self.stored.append(body)
+        self.location = ""
+
+    def get(self, url: str, timeout: float = 8.0) -> str:
+        if url.endswith("/presets") and not self.location:
+            return EMPTY_PRESETS
+        return super().get(url, timeout)
+
+
+class SwappingSpeaker(FakeSpeaker):
+    """Stores the relative form, but of another station."""
+
+    def post(self, ip: str, body: str) -> None:
+        self.stored.append(body)
+        self.location = C.orion_location("https://b.example.com/other", "B")
+
+
+class StubbornSpeaker(FakeSpeaker):
+    """Accepts every write and keeps the old presets, as a speaker in its boot window does."""
+
+    def post(self, ip: str, body: str) -> None:
+        self.stored.append(body)
+
+
+def _no_sleep(_seconds: float) -> None:
+    return None
+
+
+def _relativize(monkeypatch: pytest.MonkeyPatch, speaker: FakeSpeaker, tmp_path: Path,
+                capsys: pytest.CaptureFixture[str]) -> tuple[int, Any]:
+    _fake(monkeypatch, speaker)
+    monkeypatch.setattr(P.time, "sleep", _no_sleep)
+    rc = P.main(["relativize", "--ip", "192.0.2.31", "--outdir", str(tmp_path), "--confirm"])
+    return rc, json.loads(capsys.readouterr().out)
+
+
+def test_relativize_is_a_no_when_a_rewritten_button_comes_back_empty(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """An empty button is not 'still absolute', so counting only those called a lost preset done."""
+    rc, out = _relativize(monkeypatch, LosingSpeaker(ABSOLUTE), tmp_path, capsys)
+    assert rc == 1 and out["ok"] is False
+    assert out["data"]["lost"] == [3]
+
+
+def test_relativize_is_a_no_when_a_rewritten_button_holds_another_stream(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rc, out = _relativize(monkeypatch, SwappingSpeaker(ABSOLUTE), tmp_path, capsys)
+    assert rc == 1 and out["ok"] is False
+    assert out["data"]["changed"] == [{"button": 3, "before": "https://a.example.com/s?x=1&y=2",
+                                       "after": "https://b.example.com/other"}]
+
+
+def test_relativize_is_a_no_when_the_speaker_kept_the_absolute_form(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rc, out = _relativize(monkeypatch, StubbornSpeaker(ABSOLUTE), tmp_path, capsys)
+    assert rc == 1 and out["ok"] is False
+    assert out["data"]["still_absolute"] == [3]
+
+
+def test_relativize_writes_nothing_when_the_backup_read_fails(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    speaker = FakeSpeaker(ABSOLUTE)
+    calls = {"presets": 0}
+
+    def get(url: str, timeout: float = 8.0) -> str:
+        if url.endswith("/presets"):
+            calls["presets"] += 1
+            if calls["presets"] > 1:  # the plan read answers, the backup read does not
+                raise P.SpeakerError("timed out")
+        return speaker.get(url, timeout)
+    monkeypatch.setattr(P, "http_get", get)
+    monkeypatch.setattr(P, "_post_preset", speaker.post)
+    rc = P.main(["relativize", "--ip", "192.0.2.31", "--outdir", str(tmp_path), "--confirm"])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["ok"] is False and speaker.stored == []
+    assert "nothing was written" in out["data"]["error"]

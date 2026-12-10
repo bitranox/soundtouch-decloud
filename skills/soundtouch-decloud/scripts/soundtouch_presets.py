@@ -42,7 +42,7 @@ try:
                                  harvest_presets, http_get, orion_location, parse_presets,
                                  parse_sources, playlist_targets, relative_orion_location,
                                  json_list, json_object, parse_service, relativize_plan,
-                                 slots_to_write)
+                                 RelativizeStep, slots_to_write, stream_url_from_location)
 except ModuleNotFoundError:  # pragma: no cover - direct execution from another directory
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     from soundtouch_core import (API_PORT, PLAYBACK_PATH, ContentItemType, PresetEntry,
@@ -50,7 +50,7 @@ except ModuleNotFoundError:  # pragma: no cover - direct execution from another 
                                  harvest_presets, http_get, orion_location, parse_presets,
                                  parse_sources, playlist_targets, relative_orion_location,
                                  json_list, json_object, parse_service, relativize_plan,
-                                 slots_to_write)
+                                 RelativizeStep, slots_to_write, stream_url_from_location)
 
 REQUIRED_FIELDS = ("buttonNumber", "name", "location")
 # A kept entry (an album, a library track) is not a stream, so fetching it proves nothing. It is
@@ -577,13 +577,51 @@ def _relativize(ip: str, outdir: str, *, confirm: bool, emit: Emit) -> int:
         rewrote.append(step.button)
         time.sleep(0.5)
     try:
-        left = [step.button
-                for step in relativize_plan(http_get(f"http://{ip}:{API_PORT}/presets"))]
+        after = http_get(f"http://{ip}:{API_PORT}/presets")
     except SpeakerError as exc:
         return emit(False, {"rewrote": rewrote, "error": f"written, but not read back: {exc}",
                             "backup": saved.presets_path}, code=2)
-    return emit(not left, {"rewrote": rewrote, "still_absolute": left, "backup": saved.presets_path,
-                           "sharing": SHARING_NOTE})
+    check = relativize_read_back(plan, after)
+    return emit(check.ok, {"rewrote": rewrote} | check.to_json()
+                | {"backup": saved.presets_path, "sharing": SHARING_NOTE})
+
+
+@dataclass(frozen=True)
+class RelativizeReadBack:
+    """What the speaker holds on each rewritten button after the writes.
+
+    Each button must still be there and still play the same stream it played before; a button that
+    is merely no longer absolute could be empty, or hold another station.
+    """
+
+    still_absolute: tuple[int, ...]
+    lost: tuple[int, ...]
+    changed: tuple[dict[str, object], ...]
+
+    @property
+    def ok(self) -> bool:
+        return not (self.still_absolute or self.lost or self.changed)
+
+    def to_json(self) -> dict[str, object]:
+        return {"still_absolute": list(self.still_absolute), "lost": list(self.lost),
+                "changed": list(self.changed)}
+
+
+def relativize_read_back(plan: Sequence[RelativizeStep], after: str) -> RelativizeReadBack:
+    """Compare each planned button's stream before the write with what /presets reports now."""
+    slots = parse_presets(after).slots()
+    absolute = {step.button for step in relativize_plan(after)}
+    lost: list[int] = []
+    changed: list[dict[str, object]] = []
+    for step in plan:
+        location = slots.get(step.button, "")
+        before, now = stream_url_from_location(step.old), stream_url_from_location(location)
+        if not location:
+            lost.append(step.button)
+        elif now != before:
+            changed.append({"button": step.button, "before": before, "after": now})
+    return RelativizeReadBack(tuple(sorted(absolute & {s.button for s in plan})), tuple(lost),
+                              tuple(changed))
 
 
 if __name__ == "__main__":

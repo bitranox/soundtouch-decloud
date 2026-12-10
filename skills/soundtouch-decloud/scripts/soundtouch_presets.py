@@ -437,14 +437,23 @@ def stream_verdict(url: str, *, fetch: Fetch = _fetch_head, depth: int = 1) -> S
     return StreamCheck(url=url, status=status, content_type=ctype, verdict=kind)
 
 
+_SPEAKER_HELP = {
+    Command.BACKUP: "save the speaker's presets, info, recents and sources, one XML file each",
+    Command.CHECK: "say which template buttons the speaker does not hold yet; writes nothing",
+    Command.RESTORE: "write the template buttons the speaker does not hold yet (with --confirm)",
+    Command.RELATIVIZE: "store every host-bound radio preset again in the relative form, after a "
+                        "backup (with --confirm)",
+}
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The CLI surface, separate from main so the documented usage lines can be parsed in a test."""
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
     for name in (Command.BACKUP, Command.CHECK, Command.RESTORE, Command.RELATIVIZE):
-        p = sub.add_parser(name)
-        p.add_argument("--ip", required=True)
+        p = sub.add_parser(name, help=_SPEAKER_HELP[name])
+        p.add_argument("--ip", required=True, help="the speaker's IP address")
         if name in (Command.BACKUP, Command.RELATIVIZE):
             p.add_argument("--outdir", default=".", help="where the backup taken first is saved"
                            if name == Command.RELATIVIZE else "where the backup is saved")
@@ -452,9 +461,10 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--template", required=True)
         if name == Command.RESTORE:
             p.add_argument("--service", default="",
-                           help="the service base URL; only used with --absolute, which "
-                                "writes it into each preset and so refuses a loopback "
-                                "(127.0.0.1, localhost), unspecified or multicast host")
+                           help="the service base URL, http(s)://host[:port]; checked on every "
+                                "restore (else exit 2) but written only with --absolute, which "
+                                "also refuses a loopback (127.0.0.1, localhost), unspecified or "
+                                "multicast host")
             p.add_argument("--absolute", action="store_true",
                            help="write the service host into each location (needs --service), "
                                 "for firmware that cannot resolve the relative form")

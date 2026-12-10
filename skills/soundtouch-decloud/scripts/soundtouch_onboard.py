@@ -281,14 +281,15 @@ def build_parser() -> argparse.ArgumentParser:
     """The CLI surface, separate from main so the documented usage lines can be parsed in a test."""
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--ip", required=True)
+    parser.add_argument("--ip", required=True, help="the speaker's IP address")
     parser.add_argument("--service", help="AfterTouch base URL, http(s)://host[:port] and nothing "
                         "else (needed for migrate and enable-ssh; with state, the URLs are "
                         "judged against it). migrate and enable-ssh write it into the speaker, "
                         "so they refuse a loopback (127.0.0.1, localhost), unspecified or "
                         "multicast host: the speaker would call itself")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("state")
+    sub.add_parser("state", help="read the four service URLs and the radio sources; changes "
+                                 "nothing")
     p_mig = sub.add_parser("migrate", help="rewrite the four service URLs")
     p_mig.add_argument("--confirm", action="store_true")
     p_reb = sub.add_parser("reboot", help="restart and wait for the radio sources")

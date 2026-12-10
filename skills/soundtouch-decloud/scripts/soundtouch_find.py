@@ -470,8 +470,12 @@ def build_parser() -> argparse.ArgumentParser:
     """The CLI surface, separate from main so the documented usage lines can be parsed in a test."""
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--service", help="AfterTouch base URL, to discover speakers")
-    parser.add_argument("--ip", action="append", default=[], help="check this speaker directly")
+    parser.add_argument("--service", help="AfterTouch base URL, http(s)://host[:port] and nothing "
+                        "else (else exit 2): its device list names the speakers to check, and "
+                        "each speaker's URLs are judged against it")
+    parser.add_argument("--ip", action="append", default=[],
+                        help="check this speaker directly (repeatable); without --service its "
+                             "URLs are compared with no service")
     return parser
 
 

@@ -304,7 +304,10 @@ def build_parser() -> argparse.ArgumentParser:
                           help="write the compose file here; without it the text comes back in "
                                "the JSON envelope")
     p_health = sub.add_parser(Command.HEALTH.value, help="is the service answering")
-    p_health.add_argument("--service", required=True)
+    p_health.add_argument("--service", required=True,
+                          help="AfterTouch base URL, http(s)://host[:port] and nothing else (else "
+                               "exit 2); give the address the speakers use, since a loopback one "
+                               "leaves the registry unjudged")
     p_hint = sub.add_parser(Command.INSTALL_HINT.value, help="how to install Docker on one platform")
     p_hint.add_argument("system")
     return parser

@@ -403,6 +403,20 @@ def test_health_on_a_loopback_address_does_not_call_the_registry_foreign(
     assert rc == 0 and _registry_verdict(body) == "unjudged"
 
 
+def test_health_cannot_answer_when_the_registry_names_no_radio_source(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """A registry that lists neither TUNEIN nor LOCAL_INTERNET_RADIO says nothing about where the
+    speakers are sent: a question left open, not a yes (R5-8)."""
+    def get(url: str, timeout: float = 8.0) -> str:
+        if url.endswith("/api/setup/devices"):
+            return json.dumps([{"name": "Room1"}])
+        return json.dumps({"bmx_services": []})
+    monkeypatch.setattr(S, "http_get", get)
+    rc = S.main(["health", "--service", "http://192.0.2.10:8000"])
+    body = _envelope(capsys)
+    assert rc == 2 and body["ok"] is False and "did not name" in str(_data(body)["error"])
+
+
 BAD_SERVICE = 'http://192.0.2.10:8000"\r\nsys reboot'
 
 

@@ -243,6 +243,37 @@ def test_check_docker_is_a_no_when_the_daemon_does_not_answer(
     assert hint in body["data"]["next"]
 
 
+def test_check_docker_is_ready_when_compose_and_the_engine_answer(
+        docker_standin: Callable[..., Path], capsys: pytest.CaptureFixture[str]) -> None:
+    docker_standin()
+    rc = S.main(["check-docker"])
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert (rc, data["docker"], data["compose"], data["daemon"]) == (0, True, True, True)
+    assert data["compose_version"] == "Docker Compose version v2.0.0-test"
+    assert "next" not in data
+
+
+def test_check_docker_is_a_no_when_compose_does_not_run(
+        docker_standin: Callable[..., Path], capsys: pytest.CaptureFixture[str]) -> None:
+    """Docker without the compose plugin: `docker compose up` would fail, so it is not ready (R5-8)."""
+    docker_standin(compose=("", "docker: 'compose' is not a docker command.\n", 1))
+    rc = S.main(["check-docker"])
+    body = json.loads(capsys.readouterr().out)
+    assert (rc, body["ok"], body["data"]["docker"], body["data"]["compose"]) == (1, False, True, False)
+    assert "Docker is not usable here" in body["data"]["next"]
+
+
+def test_render_warns_while_the_management_password_is_upstream_s_default(
+        capsys: pytest.CaptureFixture[str]) -> None:
+    """The default is published in upstream's own docs (R5-8)."""
+    assert S.main(["render", "--host", "192.0.2.10"]) == 0
+    warnings = json.loads(capsys.readouterr().out)["data"]["warnings"]
+    assert any("MGMT_PASSWORD is the default" in w for w in warnings)
+    assert S.main(["render", "--host", "192.0.2.10", "--mgmt-password", "example-not-default"]) == 0
+    warnings = json.loads(capsys.readouterr().out)["data"]["warnings"]
+    assert not any("MGMT_PASSWORD" in w for w in warnings)
+
+
 # --- health waits out a service that is still starting (R3-10) ---------------------------------
 
 _DEVICES = json.dumps([{"name": "Room1"}]).encode()

@@ -17,8 +17,9 @@ speaker's URLs still point at the dead cloud, which is the most common cause by 
 | Presets accepted, gone after every reboot | The boot wipe. Try a per-speaker account id, then the player's "Keep ours" or "Refresh sources on speaker"; see references/presets.md |
 | Preset selected, nothing plays, gives up after ~20 s | The location is a raw stream URL, not the Orion station adapter |
 | Buffering, then gives up after ~20 s | Format is right. Either the audio never arrived, or upstream issue #604 |
+| Shows the station (`PLAY_STATE`) but nothing comes out; a zone master reports it BUFFERING with no byte served | The speaker dialled a host and port that refused it. Its own log names which; see "Shows the station, plays nothing" below |
 | Stations and presets fail though every URL is local and all read READY | The service's registry names another host: a copied install's `settings.json` `server_url` beats `SERVER_URL`. `soundtouch_find.py` says `registry-foreign`; see below |
-| Everything worked, then all speakers broke at once | The service's address changed. Re-render the compose file, migrate and reboot every speaker again, then run `soundtouch_presets.py check --ip <speaker-ip> --template <template>` and `relativize` any buttons it lists under `host_bound`; see service-setup.md and presets.md |
+| Everything worked, then all speakers broke at once | The service's address changed. Re-render the compose file, migrate and reboot every speaker again, then run `soundtouch_presets.py check --ip <speaker-ip> --template <template>` and `relativize` any buttons it lists under `host_bound`; see service-setup.md and presets.md. Then change every other store that still names the old address, and sweep for it: migration.md, "Moving the service to a new address" |
 | Values written, all accepted, gone after reboot | `envswitch` was written before the `sys configuration` writes |
 | SSH worked, gone after a reboot | The flash marker was never written |
 | Speaker plays but ignores presets, source reads LOCAL | A Lifestyle console sitting on its own input, not SoundTouch |
@@ -145,13 +146,39 @@ the next step. Only the HTTP path has been measured; whether the physical button
 unit clears the same state is untested, so use the call.
 
 What puts a speaker into this state is not established. It has been seen on a speaker that
-had been up for hours rather than one freshly booted, so do not assume a recent restart or
-a power blip explains it, and do not expect a migration to be involved.
+had been up for hours, and on one straight after the reboot that follows a migration, so
+neither a recent restart nor the lack of one explains it. That is why migration.md reads
+`/now_playing` after that reboot.
 
 **Do not reach for a reboot or a power cycle first.** Both do clear it, and both are the wrong
 first move: they cost the 55-to-92-second readiness window for something a key press fixes in a
 second, and they put the presets through a boot for no reason. Reach for a restart only if the key
 press does not take.
+
+## Shows the station, plays nothing
+
+A speaker whose `/now_playing` reads `PLAY_STATE` with the right station, while nothing comes out
+(a zone master reports it BUFFERING with no byte served), was told where to fetch the audio and
+was refused there. Its own log names the exact host and port. Read it over SSH
+(access-and-rooting.md): the log lives in memory, so read it with `logread` (there is no
+`/var/log/messages`), and filter it with plain `grep`, since the speaker's BusyBox `sed` has no
+`-E`:
+
+```bash
+ssh -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa root@<speaker-ip> \
+    "logread | grep -e 'SetSource addr' -e 'Failed connect call'"
+```
+
+Together the two lines name the host and port the speaker's data client dialled and was refused
+on. Compare them with the address the zone master sent the speaker in its SetURL, which the zone
+master's own log shows. Measured once, on a SoundTouch 20 in a zone: told
+`stream://<master>:40003` in its SetURL, it dialled `<master>:40030` instead and stayed
+BUFFERING. If the refused address is the one it was told, the zone master is not listening there
+at all. A SoundTouch acting as zone master listens for that data connection on both ports, so
+a third-party zone master has to listen on both too; soundtouch-zonemaster
+(`https://github.com/bitranox/soundtouch-zonemaster`) does. The log lives in memory, so a reboot
+clears it: read it before restarting anything. If it holds neither line, it shows no refused
+connect; go on with the other rows of the table above.
 
 ## Reachable next door, dead beyond the router
 

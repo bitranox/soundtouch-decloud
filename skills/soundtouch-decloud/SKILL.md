@@ -11,10 +11,12 @@ description: Use when Bose SoundTouch speakers lost internet radio and presets a
 
 Bose shut the SoundTouch cloud down. The speakers keep Bluetooth, AUX and AirPlay, and multiroom
 zones still work; internet radio, presets, browsing and Alexa voice commands are dead. Radio and
-presets come back once the speakers are pointed at a replacement service you run yourself.
+presets come back once the speakers are pointed at a replacement service you run yourself. The
+Bose SoundTouch app is dead too: never ask the owner to change anything "in the app"; AfterTouch's
+player or the scripts here make the change.
 
-This skill walks an owner through that end to end. Assume the owner is NOT technical: ask, do not
-instruct, and ask for the physical things only they can do.
+This skill walks an owner through getting radio and presets back, end to end. Assume the owner is
+NOT technical: ask, do not instruct, and ask for the physical things only they can do.
 
 Work through the scripts in `scripts/`. They are what this skill tests and what it uses. AfterTouch
 also ships a `soundtouch-cli` covering similar ground; `references/access-and-rooting.md` says where
@@ -93,13 +95,13 @@ expect them to be re-paired at the end, not so you can dismantle them.
 
 Use the Read tool to load the file for the phase you are in. Do not answer from this table alone.
 
-| Topic                                                                                                                                                                                           | File                             |
-|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------|
-| Docker check and install per OS, compose file, host networking, env, discovery, waking a speaker                                                                                                | references/service-setup.md      |
-| Diagnostic port 17000, opening SSH over it and its precondition, making it survive a reboot, the clock repair, setting the timezone (/mnt/nv/localtime), clockDisplay and language over the API | references/access-and-rooting.md |
-| The four service URLs, the write order, verification, binding an account                                                                                                                        | references/migration.md          |
-| Where a stream URL comes from (harvest, research, validate), preset location format, the boot wipe, measuring before automating, alerting instead of auto-repair, backup, the JSON template     | references/presets.md            |
-| Symptom to cause, the diagnostic one-liners, how long each step takes, upstream docs                                                                                                            | references/troubleshooting.md    |
+| Topic                                                                                                                                                                                                            | File                             |
+|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------|
+| Docker check and install per OS, compose file, host networking, env, discovery, waking a speaker                                                                                                                 | references/service-setup.md      |
+| Diagnostic port 17000, opening SSH over it and its precondition, making it survive a reboot, the clock repair, setting the timezone (/mnt/nv/localtime), clockDisplay and language over the API                  | references/access-and-rooting.md |
+| The four service URLs, the write order, verification after the reboot, binding an account, moving the service to a new address                                                                                   | references/migration.md          |
+| Where a stream URL comes from (harvest, research, validate), preset location format, the boot wipe, measuring before automating, alerting instead of auto-repair, backup, the JSON template, emptying one button | references/presets.md            |
+| Symptom to cause, the diagnostic one-liners, reading a speaker's own log, how long each step takes, upstream docs                                                                                                | references/troubleshooting.md    |
 
 ## Scripts
 
@@ -155,5 +157,6 @@ issue rather than something they did wrong.
 | Treating an `.m3u`/`.pls` link as the stream | Served as `audio/x-mpegurl`, so an `audio/` test passes a text file that plays nothing |
 | Copying a service's data directory to set up another one | Its `settings.json` `server_url` beats `SERVER_URL`, so the registry sends every speaker to the old machine. `soundtouch_service.py health --service <service>` says no; see troubleshooting.md |
 | Fixing the registry without rebooting the speakers | Each speaker keeps the registry it read at boot, so radio and relative presets still go to the old address while every check reads ok |
+| Moving the service and stopping at migrate and reboot | The service's catalog and recents, each speaker's recently-played list and any zone master or home-automation store still name the old address and stay silent; see migration.md, "Moving the service to a new address" |
 | Letting the service's address come from plain DHCP | Every speaker breaks at once, weeks later, when the lease changes |
 | Declaring failure 30 seconds after a reboot | Readiness ranges 55 to 92 seconds and is per-port; wait 90 s before judging |

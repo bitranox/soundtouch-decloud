@@ -7,6 +7,29 @@ This repo is the skill's only home, so this file is the only version history it 
 
 ## [Unreleased]
 
+## [1.13.2] 2026-12-15
+
+### Changed
+
+- **The check after the migration reboot reads `/now_playing`.** A speaker can come back stuck in
+  setup while its URLs, sources and presets all read right, and then ignore every preset button;
+  `reboot`, `state` and `soundtouch_find.py` do not see it. The migration reference now says to
+  read it, and to clear `SETUP` with one POWER press only on that reading. The troubleshooting
+  reference no longer says a migration is not involved.
+- **Moving the service to a new address has its own section in the migration reference.**
+  Re-migrating and rebooting does not reach station URLs other stores hold with the old address
+  written in: the service's `catalog.json` and `Recents.xml`, each speaker's recently-played
+  list, a zone master, a home-automation scene. The section gives a parse-checked rewrite for the
+  service's files and a sweep that also lists binary databases (`grep` without `-I`).
+- **A speaker that shows the station and plays nothing is traced through its own log.** The
+  troubleshooting reference reads it over SSH with `logread` and names the refused host and port,
+  including a SoundTouch 20 that dialled port 40030 when told 40003.
+- **Emptying one preset button is documented, and so is its reach.** The presets reference gives
+  the player's control and the service call (`DELETE /api/control/devices/<ip>/preset/<n>`),
+  says the change reaches every speaker of the account and the service's stored copies, and that
+  `stored-presets` answers a missing stored copy the same as an empty one. SKILL.md says never to
+  send the owner to the Bose app, which stopped working with the cloud.
+
 ## [1.13.1] 2026-12-11
 
 ### Internal

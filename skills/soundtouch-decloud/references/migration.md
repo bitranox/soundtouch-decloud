@@ -116,6 +116,21 @@ the command reads it beforehand and puts it back; the envelope carries `down_aft
 `up_after_s`, `sources`, `volume_before` and `volume_after`, and `ok` is false (exit 1) when radio
 is not ready or the volume did not return.
 
+**An ok from `reboot` does not cover the speaker's state: read `/now_playing` before calling it
+done.** A speaker can come back from this reboot stuck in setup, with its four URLs read back
+right, every source READY and all six presets in `/presets`, and then ignore every preset button.
+Measured once, on one of six speakers re-migrated to a new service address. `reboot`, `state` and
+`soundtouch_find.py` all read it as fine; only `/now_playing` shows it:
+
+```bash
+curl -s http://<speaker-ip>:8090/now_playing
+```
+
+`STANDBY` or a station is fine. `source="SETUP"`, or an `EVENT_IN_WRONG_STATE` error, is cleared
+by one POWER key press over HTTP, press then release, as in troubleshooting.md ("It answers, and
+refuses every source"). Press it only on that reading: POWER switches the speaker between on and
+standby, so on any other reading it changes what the owner sees instead of clearing anything.
+
 Timings to tell the owner:
 
 | After a reboot | What happens                     |
@@ -225,3 +240,73 @@ and presets are stored per device inside it. But a shared account is the conditi
 reboot-time preset wipe correlates with, and a setup using a distinct account id per speaker has not
 reproduced it. If presets keep vanishing on one speaker in a multi-speaker home, that is the first
 thing to change. See `presets.md`.
+
+## Moving the service to a new address
+
+When the service moves to another machine, stop the old one and carry its whole data directory
+across, as upstream's guide "Moving AfterTouch to Another Host" describes
+(`https://github.com/gesellix/bose-soundtouch/blob/HEAD/docs/content/docs/guides/MOVING-HOSTS.md`):
+it holds the accounts, the stored presets and the certificate authority the speakers already
+trust, and under that authority the service issues itself a certificate for the new address.
+This is the copy SKILL.md's "Copying a service's data directory" warns about, so correct
+`server_url` and `https_server_url` in its `settings.json` before the speakers are migrated
+("The registry names another host" in troubleshooting.md).
+
+Re-rendering the compose file (service-setup.md), migrating and rebooting every speaker, then
+`relativize` for the host-bound presets (presets.md) moves the speakers' URLs, their registry and
+their buttons. It does not move a station URL that another store already holds with the old
+address written in, and each of those stays silent while every check reads ok. Measured after one
+such move: a zone master's 21 channels, 40 places in the service's own data directory and every
+speaker's own recently-played list still named the old address. Change each store too:
+
+- **The service's data directory.** `catalog.json` at its top and every
+  `accounts/<account>/devices/<deviceId>/Recents.xml` hold absolute station locations. With the
+  container stopped (`docker compose stop`, or while it is stopped for the move anyway), rewrite
+  the old base address to the new one, then start it again. This keeps a `.bak` copy of each
+  file it changes and stops if a file no longer parses; delete the copies once the service works
+  on the new address. It replaces one spelling of the old address. If the sweep below still lists
+  one of these files, run it again with the spelling it holds, ended at the port or at the `/`
+  after the host (`'https://192.0.2.10:8443'`, `'http://192.0.2.10/'`), never at the bare
+  address, which would also rewrite `192.0.2.100`:
+
+```bash
+python3 - 'http://192.0.2.10:8000' 'http://198.51.100.20:8000' \
+    <data-dir>/catalog.json <data-dir>/accounts/*/devices/*/Recents.xml <<'EOF'
+import json, shutil, sys, xml.etree.ElementTree as ET
+old, new, *files = sys.argv[1:]
+for f in files:
+    text = open(f, encoding="utf-8").read()
+    if old not in text:
+        continue
+    out = text.replace(old, new)
+    (json.loads if f.endswith(".json") else ET.fromstring)(out)  # stop if it no longer parses
+    shutil.copy2(f, f + ".bak")
+    open(f, "w", encoding="utf-8").write(out)
+    print(f, text.count(old))
+EOF
+```
+
+- **Each speaker's own recently-played list**, `curl -s http://<speaker-ip>:8090/recents`. An item
+  picked from it that names the old host stays silent. The scripts here do not write that list,
+  and whether it refreshes from the service's `Recents.xml` at the next reboot is not measured, so
+  tell the owner to start such a station from a preset or the player instead. A hit there is an
+  entry to avoid, not a store you can change.
+- **Anything else that stores station URLs**: a third-party zone master, a home-automation scene,
+  a script. Each needs the same change. Where it accepts the relative form `/station?data=...`
+  (presets.md), store that: it names no host, so the next move leaves it alone.
+
+Finish with a sweep, on the service machine and on any machine that runs a zone master or a
+home-automation system (add any other directory such a machine keeps its data in, and sweep for
+the old host name as well if the service was ever reached by one), and treat every hit in the
+first command as a store still to change:
+
+```bash
+sudo grep -rlwF --exclude-dir=interactions --exclude='*.bak' '192.0.2.10' /etc /opt /var/lib
+curl -s http://<speaker-ip>:8090/recents | grep -cwF '192.0.2.10'   # each speaker; see above
+```
+
+Leave out `-I`: it skips binary files, and a binary database (a zone master's, a home-automation
+system's) is one of the stores that can hold the old address. `-w` keeps `192.0.2.10` from
+matching `192.0.2.100`. The excluded `interactions/` directory is the service's record of past
+requests, not a store. A binary file is changed through the program that owns it, never by
+rewriting its bytes.

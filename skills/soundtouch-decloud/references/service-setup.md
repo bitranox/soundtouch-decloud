@@ -133,7 +133,9 @@ services:
 `192.0.2.10` stands for the pinned address from phase 2. It appears here AND in every speaker's
 configuration, so if it ever changes, re-render this file and migrate the speakers again. That is
 the reason phase 2 pins it. It is also why a speaker cannot simply be told a new address from the
-service's own settings: a speaker only learns one at migrate time.
+service's own settings: a speaker only learns one at migrate time. Re-migrating is not the whole
+move, though: stores that hold station URLs with the address written in need changing too
+(migration.md, "Moving the service to a new address").
 
 There is no `HTTPS_SERVER_URL` in it on purpose: the service derives the HTTPS address from
 `SERVER_URL` (same host, `https`, on `HTTPS_PORT`), so setting it only adds a second copy of the

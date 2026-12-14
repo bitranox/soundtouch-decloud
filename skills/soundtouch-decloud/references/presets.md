@@ -323,6 +323,35 @@ account share their presets: a preset stored for one is passed on to the others 
 they already hold the same presets, or hold none). `restore` says so in its output. Before running
 it on a home with several speakers, decide whether the template is right for all of them.
 
+### Emptying one button
+
+The Bose SoundTouch app stopped working with the cloud, so never ask the owner to change a preset
+"in the app". AfterTouch's player (`http://<service-host>:8000/app`) does it: "Empty this slot"
+on the button, then "Empty it". It is a preset write like any other, so take a `backup` of the
+speakers first and get the owner's yes. The same call over the service API, with the speaker's
+address and a button 1 to 6:
+
+```bash
+curl -X DELETE "http://<service-host>:8000/api/control/devices/<speaker-ip>/preset/3"
+# 200 {"success":true,"data":{"message":"Cleared preset 3"}}
+```
+
+It is not local to that speaker either. The call goes to the speaker, which reports the change to
+the service, the path preset sharing hangs off. Measured on six speakers of one account
+(AfterTouch v0.142.0): within 30 seconds the button was empty on every one of them, in each
+speaker's own `/presets` and in the service's stored copy of each. Whether a speaker holding
+another station on that button is spared is not measured, so tell the owner, before they say yes,
+that it can reach every speaker of the account. The station stays in the catalog, so it can be
+put back. Afterwards take that button's entry out of each affected speaker's template: `check`
+and `restore` judge only the buttons a template lists, so an entry left in makes `check` report
+the button and `restore` write the station back.
+
+The service's stored copy for a speaker is at
+`curl -s "http://<service-host>:8000/api/control/devices/<speaker-ip>/stored-presets/"`. An answer
+with `"available": true` and no `rows` means either an empty stored list or no stored copy at
+all: the service answers the same when it holds no `Presets.xml` for the speaker, or a 0-byte
+one, so this call cannot tell a missing copy from an empty one.
+
 ### Measure it before you automate
 
 Restoring once by hand fixes today. Whether it has to happen again is a QUESTION about this
